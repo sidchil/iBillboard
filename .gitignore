@@ -9,3 +9,5 @@ clients/legacy-ios/packages/
 .wrangler/
 host/instances/
 clients/legacy-ios/build/
+host/mirror/ibb-mirror
+host/mirror/ibb-mirror.new

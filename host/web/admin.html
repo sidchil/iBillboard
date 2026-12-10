@@ -21,6 +21,7 @@
     <button data-sec="wall">Wall</button>
     <button data-sec="sound">Sound <span class="badge" id="nb-sound"></span></button>
     <button data-sec="devices">Devices <span class="badge" id="nb-devices"></span></button>
+    <button data-sec="mirror">Mirror <span class="badge" id="nb-mirror"></span></button>
     <button data-sec="bright">Brightness</button>
     <button data-sec="instances">Instances &amp; saving</button>
     <button data-sec="calib">Last calibration</button>
@@ -86,6 +87,20 @@
           </table>
         </div>
         <div class="row foot"><button class="btn danger" id="b-forget-all">Forget all</button></div>
+      </div>
+    </section>
+
+    <section class="sec" id="sec-mirror">
+      <div class="panel">
+        <h2>Mirror</h2>
+        <div class="row">
+          <select id="m-source"><option value="virtual">New display shaped like the wall</option></select>
+          <select id="m-fps"><option value="10">10 fps</option><option value="15">15 fps</option><option value="20" selected>20 fps</option><option value="30">30 fps</option></select>
+          <button class="btn" id="m-start">Start mirroring</button>
+          <button class="btn alt hide" id="m-stop">Stop</button>
+        </div>
+        <p id="m-status"></p>
+        <p class="note">The new display shows up in System Settings &gt; Displays like a monitor: drag windows onto it, or set your Mac to mirror it. Choose an existing screen instead to show exactly what's on it. The first start asks for Screen Recording permission for the app running the host; grant it, then start again. Only the devices in this wall get the picture, and nothing leaves your network.</p>
       </div>
     </section>
 

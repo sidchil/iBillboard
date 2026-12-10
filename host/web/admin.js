@@ -149,6 +149,27 @@
       call('/api/forget_all');
   });
 
+  /* ---- mirroring ---- */
+  var screensLoaded = false;
+  function loadScreens() {
+    req('GET', '/api/screens', null, function (j) {
+      if (!j.screens) return;
+      screensLoaded = true;
+      var sel = $('m-source'), keep = sel.value;
+      sel.innerHTML = '<option value="virtual">New display shaped like the wall</option>' + j.screens.map(function (d) {
+        return '<option value="' + esc(d.id) + '">' + (d.builtin ? 'Built-in screen' : d.main ? 'Main screen' : 'Screen ' + esc(d.id)) +
+          ' (' + esc(d.w) + '&times;' + esc(d.h) + ')</option>';
+      }).join('');
+      sel.value = keep;
+      if (sel.value !== keep) sel.value = 'virtual';
+    });
+  }
+  on('m-start', 'click', function () {
+    $('m-status').innerHTML = esc('Starting (the first time builds the helper, which takes a minute)…');
+    call('/api/mirror?source=' + enc($('m-source').value) + '&fps=' + enc($('m-fps').value));
+  });
+  on('m-stop', 'click', function () { call('/api/mirror?source=stop'); });
+
   /* ---- brightness ---- */
   on('b-match', 'click', function () { call('/api/set?mode=' + (state.mode === 'match' ? 'show' : 'match')); });
   on('b-guess', 'click', function () {
@@ -315,6 +336,21 @@
           esc(d.n) + ' ' + esc(ua(d.ua) || 'device') + (d.online ? '' : ' <span class="dim">(offline)</span>') + '</label>';
       }).join('') : '<p class="note">No devices in this instance yet.</p>';
     }
+
+    /* mirroring */
+    if (!screensLoaded && s.mirror_ok) loadScreens();
+    var mi = s.mirror;
+    setClass($('m-stop'), 'hide', !mi);
+    $('m-start').innerHTML = mi ? 'Restart mirroring' : 'Start mirroring';
+    $('m-start').disabled = !s.mirror_ok || !s.has_layout;
+    $('nb-mirror').innerHTML = mi && mi.here ? 'on' : '';
+    $('m-status').innerHTML = esc(!s.mirror_ok ? 'Mirroring needs the host to run on a Mac.'
+      : !s.has_layout ? 'Calibrate this wall first: mirroring needs to know its shape.'
+      : !mi ? 'Not mirroring.'
+      : mi.error ? 'Stopped: ' + mi.error
+      : !mi.here ? 'Mirroring to ' + mi.elsewhere + '. Starting here moves it to this wall.'
+      : mi.capturing ? 'Mirroring ' + (mi.source === 'virtual' ? 'a ' + mi.size[0] + '×' + mi.size[1] + ' virtual display' : 'a screen') + ' at up to ' + mi.fps + ' fps.'
+      : 'Waiting for the first frame…');
 
     /* brightness rows */
     setClass($('b-match'), 'on', s.mode === 'match');

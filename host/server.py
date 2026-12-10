@@ -33,6 +33,7 @@ import calib  # noqa: E402
 import render  # noqa: E402
 import video  # noqa: E402
 import models  # noqa: E402
+import mirror  # noqa: E402
 from instances import Instance, clean_name, load_zip, slug  # noqa: E402
 
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
@@ -40,6 +41,7 @@ REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "repo")
 STORE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "instances")
 MAX_BODY = 64 << 20   # largest upload kept in memory (photos, pictures)
 MAX_FILE_UPLOAD = (4 << 30) + (64 << 20)  # videos, and instance zips that contain one
+LIVE_RE = re.compile(r"^/live/([0-9a-f]{8})/(\d{1,9})/(\d{1,9})\.jpg$")
 MEDIA_RE = re.compile(r"^/media/([0-9a-f]{8})/([0-9a-f]{12})(\.mp4|\.m4a|/(\d{1,7})\.jpg)$")
 LIB_RE = re.compile(r"^[a-z0-9-]{1,60}$")
 POLL_TIMEOUT = 20.0
@@ -82,6 +84,7 @@ class Device:
         self.cap = "v"         # "v" plays video inline, "j" gets the JPEG flipbook
         self.model = ""        # hw.machine, reported by the app (e.g. "iPhone4,1")
         self.backlight = False # the app can set the real screen brightness
+        self.live_seq = 0      # last mirrored frame sent to this device
 
     def geom(self):
         return (self.w, self.h, self.dpr)
@@ -102,6 +105,9 @@ class Host:
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
         os.makedirs(self.tmp_dir, exist_ok=True)
         self.host_audio = video.HostAudio()
+        self.mirror = None         # the running screen capture (mirror.Mirror), at most one
+        self.mirror_inst = None    # the instance it shows on
+        self.mirror_ver = 0        # bumps on every start, so devices start a fresh stream
         with self.cv:
             self._load_session()
         if not self.instances:
@@ -241,6 +247,8 @@ class Host:
         if inst.mode == "match":
             return "w%s" % inst.id
         if inst.mode == "show" and self._calibrated(inst, d):
+            if self.mirror and self.mirror_inst == inst.id:
+                return "l%s-%d" % (inst.id, self.mirror_ver)
             if self._video_on(inst):
                 return "v%s-%s-%d" % (inst.id, inst.video_ready, inst.play_ver)
             return "s%s-%d" % (inst.id, inst.show_ver)
@@ -358,6 +366,8 @@ class Host:
                         r = {"k": k, "url": "/frame/%s/%s.%s" % (d.id, k, ext), "n": self._marker(d) + 1, "l": lv}
                         if k.startswith("v"):
                             r["video"] = self._video_for(self.instances[d.inst], d)
+                        if k.startswith("l"):
+                            r["live"] = "/live/%s/%d/" % (d.id, self.mirror_ver)
                         return r
                     self.cv.wait(min(left, 1.0))
                     if not alive():
@@ -385,6 +395,9 @@ class Host:
             hit = inst.frames.get((dev_id, k))
             if hit:
                 return hit
+            if k.startswith("l"):  # mirroring: the poster is just black; frames come from /live
+                img = np.zeros((max(1, int(d.h)), max(1, int(d.w)), 3), np.uint8)
+                return ("image/jpeg", render.encode_jpeg(img))
             if k.startswith("w"):  # brightness matching: plain white
                 img = np.full((max(1, int(d.h * d.dpr)), max(1, int(d.w * d.dpr)), 3), 255, np.uint8)
                 out = ("image/png", render.encode_png(img))
@@ -562,6 +575,58 @@ class Host:
             self._save_session()
             return {"matched": len(known) if not reset else 0, "unknown": len(inst.members) - len(known)}
 
+    # ---- screen mirroring ----
+
+    def start_mirror(self, inst_id, source, fps):
+        with self.cv:
+            inst = self._inst(inst_id)
+            if inst.layout is None:
+                raise ValueError("calibrate this wall first: mirroring needs to know its shape")
+            canvas = inst.layout.canvas
+        if not mirror.available():
+            raise ValueError("mirroring needs this host to be a Mac")
+        self.stop_mirror()
+        m = mirror.Mirror(source, canvas, fps)  # builds the helper the first time: can take a minute
+        with self.cv:
+            self.mirror, self.mirror_inst = m, inst.id
+            self.mirror_ver += 1
+            if inst.mode == "markers":
+                inst.mode = "show"
+            self.cv.notify_all()
+        return {"size": m.size}
+
+    def stop_mirror(self):
+        with self.cv:
+            m, self.mirror, self.mirror_inst = self.mirror, None, None
+            self.cv.notify_all()
+        if m:
+            m.stop()
+
+    def live_frame(self, dev_id, ver):
+        """The next mirrored frame for one device, as JPEG bytes (waits up to 2 s for a new one)."""
+        with self.cv:
+            d = self.devices.get(dev_id)
+            m = self.mirror
+            if d is None or m is None or ver != self.mirror_ver or d.inst != self.mirror_inst:
+                return None
+            inst = self.instances[d.inst]
+            if not self._calibrated(inst, d):
+                return None
+            mk, after = self._marker(d), d.live_seq
+            lay, fit = inst.layout, inst.fit
+            scale = min(d.dpr, 2.0) if d.cap == "v" else 1.0  # old devices decode JPEG slowly
+        seq, img = m.next(after)
+        if img is None:
+            return b""
+        d.live_seq = seq
+        W, H = max(1, int(d.w * scale)), max(1, int(d.h * scale))
+        A = render.world_to_source(lay.canvas, (img.shape[1], img.shape[0]), fit)
+        M = (A @ lay.S[mk] @ np.diag([1.0 / scale, 1.0 / scale, 1.0]))[:2]
+        out = cv2.warpAffine(img, M, (W, H), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+                             borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
+        ok, jpg = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 70])
+        return jpg.tobytes() if ok else b""
+
     def forget_all(self, inst_id):
         """Forget every device in an instance; they rejoin with new numbers when they reconnect."""
         with self.cv:
@@ -716,6 +781,10 @@ class Host:
                     "progress": round(inst.job.progress, 3) if inst.job else None,
                     "waiting": inst.layout is None},
                 "sound": {"host": inst.audio_host, "devices": sorted(inst.audio_devs)},
+                "mirror": dict(self.mirror.info(), here=self.mirror_inst == inst.id,
+                               elsewhere=None if self.mirror_inst == inst.id
+                               else self.instances[self.mirror_inst].name) if self.mirror else None,
+                "mirror_ok": mirror.available(),
                 "show_ver": inst.show_ver,
                 "devices": [dev(x, m) for x, m in sorted(inst.members.items(), key=lambda kv: kv[1])],
             }
@@ -756,9 +825,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "max-age=86400" if cache else "no-store, no-cache")
+        headers = dict(headers or {})
+        self.send_header("Cache-Control", headers.pop("Cache-Control", "max-age=86400" if cache else "no-store, no-cache"))
         self.send_header("X-Content-Type-Options", "nosniff")
-        for k, v in (headers or {}).items():
+        for k, v in headers.items():
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
@@ -881,6 +951,17 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/bye":
                 HOST.bye(q.get("id", ""))
                 return self.send(200, {"ok": True})
+            lm = LIVE_RE.match(p)
+            if lm:
+                jpg = HOST.live_frame(lm.group(1), int(lm.group(2)))
+                if jpg is None:
+                    return self.send(404, "not mirroring", "text/plain")
+                if not jpg:  # nothing new yet: the page asks again
+                    return self.send(204, b"", "image/jpeg")
+                # each frame's URL is unique, so the page may keep it for the swap from preload to screen
+                return self.send(200, jpg, "image/jpeg", headers={"Cache-Control": "private, max-age=60"})
+            if p == "/api/screens":
+                return self.send(200, {"screens": mirror.screens() if mirror.available() else []})
             if p == "/api/state":
                 return self.send(200, HOST.state(q.get("inst")))
             if p == "/api/library":
@@ -940,6 +1021,17 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/content":
                 HOST.set_content(inst, decode_image(body))
                 return self.send(200, {"ok": True})
+            if u.path == "/api/mirror":
+                src = q.get("source", "virtual")
+                fps = min(30, max(5, int(q.get("fps", "20") or 20)))
+                if src == "stop":
+                    HOST.stop_mirror()
+                    return self.send(200, {"ok": True})
+                if src != "virtual":
+                    if not re.match(r"^\d{1,10}$", src):
+                        raise ValueError("bad screen")
+                    src = int(src)
+                return self.send(200, HOST.start_mirror(inst, src, fps))
             if u.path == "/api/video/restart":
                 HOST.restart_video(inst)
                 return self.send(200, {"ok": True})
@@ -1045,6 +1137,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        HOST.stop_mirror()
         if zc:
             zc.unregister_all_services()
             zc.close()

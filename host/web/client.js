@@ -87,6 +87,7 @@
         key = r.k;
         if (!r.video || !V || V.mp4 !== r.video.mp4) show(r.url, g); /* still, or a video's first frame */
         if (r.video) video(r.video); else stopVideo();
+        if (r.live) startLive(r.live); else stopLive();
       }
       poll(g);
     });
@@ -103,6 +104,36 @@
       status('iBillboard #' + num + ' &middot; ' + W + '&times;' + H + ' @' + DPR + 'x');
     };
     pre.src = url;
+  }
+
+  /* Screen mirroring: ask for the next frame as soon as the last one is on screen, so each
+   * device runs as fast as it can decode and never builds up a backlog. */
+  var live = null;
+  function startLive(base) {
+    if (live && live.base === base) return;
+    stopLive();
+    live = { base: base, n: 0, errs: 0 };
+    liveNext(live);
+  }
+  function stopLive() { live = null; }
+  function liveNext(L) {
+    if (live !== L) return;
+    var pre = new Image();
+    pre.onload = function () {
+      if (live !== L) return;
+      L.errs = 0;
+      img.style.width = W + 'px';
+      img.style.height = H + 'px';
+      img.src = pre.src;
+      liveNext(L);
+    };
+    pre.onerror = function () { /* no new frame yet, or the network hiccuped */
+      if (live !== L) return;
+      L.errs++;
+      setTimeout(function () { liveNext(L); }, L.errs > 5 ? 1000 : 30);
+    };
+    L.n++;
+    pre.src = L.base + L.n + '.jpg';
   }
 
   function onResize() {
