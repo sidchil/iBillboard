@@ -57,6 +57,7 @@
       if (g !== gen) return;
       if (!r) { status('iBillboard #' + num + ': host unreachable, retrying&hellip;'); setTimeout(function () { if (g === gen) hello(); }, 2000); return; }
       if (r.unknown) { hello(); return; }
+      if (r.bye) { if (!hidden()) hello(); return; }
       if (r.k !== key) { key = r.k; show(r.url, g); }
       poll(g);
     });
@@ -125,6 +126,29 @@
     }, false);
   }
   setInterval(keepAwake, 30000); /* re-arm if the OS dropped it */
+
+  /* Tell the host right away when this display goes away or comes back,
+   * so the admin page shows it offline/online without waiting for a timeout. */
+  function hidden() { return !!(document.hidden || document.webkitHidden); }
+  function bye() {
+    if (!id) return;
+    gen++; /* stop the poll loop */
+    try {
+      var x = new XMLHttpRequest();
+      x.open('GET', '/api/bye?id=' + id + '&_=' + (new Date()).getTime(), false);
+      x.send(null);
+    } catch (e) {}
+  }
+  function back() { hello(); }
+  function onVisibility() { if (hidden()) bye(); else back(); }
+  window.ibbBye = bye;   /* called by the native app when it goes to the background */
+  window.ibbBack = back; /* ...and when it comes back */
+  if (window.addEventListener) {
+    window.addEventListener('pagehide', bye, false);
+    window.addEventListener('pageshow', function (e) { if (e && e.persisted) back(); }, false);
+    document.addEventListener('visibilitychange', onVisibility, false);
+    document.addEventListener('webkitvisibilitychange', onVisibility, false);
+  }
 
   window.onresize = onResize;
   window.onorientationchange = onResize;

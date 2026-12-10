@@ -1,19 +1,26 @@
 /* iBillboard legacy iOS client (armv7, iOS 4.0 - 10, jailbroken).
  *
- * A fullscreen UIWebView showing the host's display page, plus the two things
- * a web page cannot do on old iOS:
+ * A fullscreen UIWebView showing the host's display page, plus what a web
+ * page cannot do on old iOS:
  *   - keep the screen on (idleTimerDisabled), whatever Auto-Lock is set to;
- *   - find the host by itself, via Bonjour (_ibillboard._tcp).
- * If Bonjour finds nothing, it falls back to the last host used, and a setup
- * screen lets you type one in. Two-finger long press reopens that screen.
+ *   - find hosts on the network via Bonjour (_ibillboard._tcp).
+ *
+ * Startup: search for a few seconds. One host found (or, failing that, the
+ * last host used): count down 3 s with a Cancel button, then connect.
+ * Several found: list them and let you pick. You can always type an address.
+ * While connected, tap the screen for a "Hosts" back button (or hold two
+ * fingers for 2 s) to disconnect and go back to the list.
  *
  * Manual retain/release throughout (no ARC on the oldest targets). */
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 
 static NSString *const kHostKey = @"host";
+static const NSTimeInterval kSearchTime = 3.0;
+static const int kCountdown = 3;
 
 @interface IBBViewController : UIViewController
 @end
@@ -30,19 +37,30 @@ static NSString *const kHostKey = @"host";
 
 @interface IBBAppDelegate : NSObject <UIApplicationDelegate, UIWebViewDelegate,
                                       NSNetServiceBrowserDelegate, NSNetServiceDelegate,
-                                      UITextFieldDelegate>
+                                      UITextFieldDelegate, UIGestureRecognizerDelegate>
 {
     UIWindow *window;
     IBBViewController *vc;
     UIWebView *web;
     UIView *setup;
     UILabel *msg;
+    UIView *list;              /* one button per host found */
     UITextField *field;
+    UIButton *go;
+    UIButton *cancel;          /* stops the auto-connect countdown */
+    UIButton *back;            /* over the display: back to the host list */
     NSNetServiceBrowser *browser;
     NSMutableArray *pending;   /* services being resolved (must be retained) */
+    NSMutableArray *hosts;     /* NSDictionary: name, base */
     NSString *current;         /* base URL currently loaded, e.g. http://1.2.3.4:8080/ */
     BOOL loaded;
+    BOOL autoConnect;          /* only until the user cancels, picks, or goes back */
+    BOOL searched;             /* the initial search window has passed */
     NSTimer *readyTimer;       /* iOS 5 may never report the page finished loading */
+    NSTimer *countdownTimer;
+    int countdown;
+    NSString *autoBase;
+    NSString *autoName;
 }
 @end
 
@@ -79,15 +97,34 @@ static NSString *const kHostKey = @"host";
     }
     [vc.view addSubview:web];
 
-    [self buildSetup];
+    back = [[UIButton buttonWithType:UIButtonTypeCustom] retain];
+    back.frame = CGRectMake(10, 10, 96, 36);
+    back.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.7];
+    back.layer.cornerRadius = 8;
+    back.titleLabel.font = [UIFont boldSystemFontOfSize:15];
+    [back setTitle:@"‹ Hosts" forState:UIControlStateNormal];
+    [back setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [back addTarget:self action:@selector(goBack) forControlEvents:UIControlEventTouchUpInside];
+    back.hidden = YES;
+    [vc.view addSubview:back];
+
+    UITapGestureRecognizer *tap =
+        [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped:)];
+    tap.cancelsTouchesInView = NO;
+    tap.delegate = self;
+    [web addGestureRecognizer:tap];
+    [tap release];
 
     UILongPressGestureRecognizer *lp =
         [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(longPress:)];
     lp.numberOfTouchesRequired = 2;
     lp.minimumPressDuration = 2.0;
     lp.cancelsTouchesInView = NO;
+    lp.delegate = self;
     [vc.view addGestureRecognizer:lp];
     [lp release];
+
+    [self buildSetup];
 
     if ([window respondsToSelector:@selector(setRootViewController:)])
         window.rootViewController = vc;
@@ -96,9 +133,10 @@ static NSString *const kHostKey = @"host";
     [window makeKeyAndVisible];
 
     pending = [[NSMutableArray alloc] init];
+    hosts = [[NSMutableArray alloc] init];
+    autoConnect = YES;
     [self startSearch];
-    /* If Bonjour is quiet, fall back to the last host that worked. */
-    [self performSelector:@selector(fallback) withObject:nil afterDelay:4.0];
+    [self performSelector:@selector(searchDone) withObject:nil afterDelay:kSearchTime];
     return YES;
 }
 
@@ -106,17 +144,28 @@ static NSString *const kHostKey = @"host";
     [self keepAwake];
 }
 
+/* Tell the host straight away, so the admin page shows this device offline. */
+- (void)applicationDidEnterBackground:(UIApplication *)app {
+    if (loaded) [web stringByEvaluatingJavaScriptFromString:@"window.ibbBye && window.ibbBye()"];
+}
+
+- (void)applicationWillEnterForeground:(UIApplication *)app {
+    if (loaded) [web stringByEvaluatingJavaScriptFromString:@"window.ibbBack && window.ibbBack()"];
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)a shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)b {
+    return YES;
+}
+
 /* ---- setup screen ---- */
 
 - (void)buildSetup {
-    CGRect b = vc.view.bounds;
-    setup = [[UIView alloc] initWithFrame:b];
+    setup = [[UIView alloc] initWithFrame:vc.view.bounds];
     setup.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     setup.backgroundColor = [UIColor blackColor];
 
-    CGFloat w = MIN(b.size.width - 40, 400), x = (b.size.width - w) / 2, y = b.size.height * 0.22;
-
-    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(x, y, w, 36)];
+    UILabel *title = [[UILabel alloc] init];
+    title.tag = 1;
     title.text = @"iBillboard";
     title.font = [UIFont boldSystemFontOfSize:28];
     title.textColor = [UIColor whiteColor];
@@ -125,18 +174,28 @@ static NSString *const kHostKey = @"host";
     [setup addSubview:title];
     [title release];
 
-    msg = [[UILabel alloc] initWithFrame:CGRectMake(x, y + 44, w, 60)];
+    msg = [[UILabel alloc] init];
     msg.numberOfLines = 3;
     msg.font = [UIFont systemFontOfSize:15];
     msg.textColor = [UIColor lightGrayColor];
     msg.backgroundColor = [UIColor clearColor];
     msg.textAlignment = NSTextAlignmentCenter;
-    msg.text = @"Looking for the host on this Wi-Fi…";
+    msg.text = @"Looking for hosts on this Wi-Fi…";
     [setup addSubview:msg];
 
-    field = [[UITextField alloc] initWithFrame:CGRectMake(x, y + 116, w, 36)];
+    cancel = [[UIButton buttonWithType:UIButtonTypeRoundedRect] retain];
+    [cancel setTitle:@"Cancel" forState:UIControlStateNormal];
+    [cancel addTarget:self action:@selector(cancelAuto) forControlEvents:UIControlEventTouchUpInside];
+    cancel.hidden = YES;
+    [setup addSubview:cancel];
+
+    list = [[UIView alloc] init];
+    list.backgroundColor = [UIColor clearColor];
+    [setup addSubview:list];
+
+    field = [[UITextField alloc] init];
     field.borderStyle = UITextBorderStyleRoundedRect;
-    field.placeholder = @"or type host address, e.g. 192.168.1.20:8080";
+    field.placeholder = @"or type an address, e.g. 192.168.1.20:8080";
     field.font = [UIFont systemFontOfSize:15];
     field.keyboardType = UIKeyboardTypeURL;
     field.autocapitalizationType = UITextAutocapitalizationTypeNone;
@@ -147,24 +206,164 @@ static NSString *const kHostKey = @"host";
     field.text = [[NSUserDefaults standardUserDefaults] stringForKey:kHostKey];
     [setup addSubview:field];
 
-    UIButton *go = [UIButton buttonWithType:UIButtonTypeRoundedRect];
-    go.frame = CGRectMake(x + (w - 120) / 2, y + 166, 120, 40);
+    go = [[UIButton buttonWithType:UIButtonTypeRoundedRect] retain];
     [go setTitle:@"Connect" forState:UIControlStateNormal];
     [go addTarget:self action:@selector(connectTyped) forControlEvents:UIControlEventTouchUpInside];
     [setup addSubview:go];
 
     [vc.view addSubview:setup];
+    [self layoutSetup];
+}
+
+- (void)layoutSetup {
+    CGRect b = vc.view.bounds;
+    CGFloat w = MIN(b.size.width - 40, 400), x = (b.size.width - w) / 2, y = b.size.height * 0.12;
+    [setup viewWithTag:1].frame = CGRectMake(x, y, w, 36);
+    y += 44;
+    msg.frame = CGRectMake(x, y, w, 60);
+    y += 66;
+    if (!cancel.hidden) {
+        cancel.frame = CGRectMake(x + (w - 120) / 2, y, 120, 40);
+        y += 52;
+    }
+    CGFloat ly = 0;
+    for (UIView *v in list.subviews) {
+        v.frame = CGRectMake(0, ly, w, 44);
+        ly += 52;
+    }
+    list.frame = CGRectMake(x, y, w, ly);
+    y += ly + (ly > 0 ? 8 : 0);
+    field.frame = CGRectMake(x, y, w, 36);
+    y += 48;
+    go.frame = CGRectMake(x + (w - 120) / 2, y, 120, 40);
+}
+
+- (void)rebuildList {
+    for (UIView *v in [[list.subviews copy] autorelease]) [v removeFromSuperview];
+    NSUInteger i = 0;
+    for (NSDictionary *h in hosts) {
+        UIButton *btn = [UIButton buttonWithType:UIButtonTypeRoundedRect];
+        btn.tag = (NSInteger)i++;
+        btn.titleLabel.font = [UIFont boldSystemFontOfSize:16];
+        [btn setTitle:[h objectForKey:@"name"] forState:UIControlStateNormal];
+        [btn addTarget:self action:@selector(pickHost:) forControlEvents:UIControlEventTouchUpInside];
+        [list addSubview:btn];
+    }
+    [self layoutSetup];
 }
 
 - (void)showSetup:(NSString *)text {
     msg.text = text;
     setup.hidden = NO;
+    back.hidden = YES;
     [vc.view bringSubviewToFront:setup];
+    [self layoutSetup];
+}
+
+- (void)setCancelShown:(BOOL)shown {
+    cancel.hidden = !shown;
+    [self layoutSetup];
+}
+
+/* ---- back button over the display ---- */
+
+- (void)tapped:(UIGestureRecognizer *)g {
+    if (!setup.hidden) return;
+    back.hidden = NO;
+    [vc.view bringSubviewToFront:back];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideBack) object:nil];
+    [self performSelector:@selector(hideBack) withObject:nil afterDelay:4.0];
+}
+
+- (void)hideBack {
+    back.hidden = YES;
 }
 
 - (void)longPress:(UIGestureRecognizer *)g {
-    if (g.state != UIGestureRecognizerStateBegan) return;
-    [self showSetup:@"Connected to the host below. Type another address to switch."];
+    if (g.state == UIGestureRecognizerStateBegan && setup.hidden) [self goBack];
+}
+
+- (void)goBack {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideBack) object:nil];
+    if (loaded) [web stringByEvaluatingJavaScriptFromString:@"window.ibbBye && window.ibbBye()"];
+    [self disconnect];
+    autoConnect = NO;
+    [self showSetup:@"Disconnected. Pick a host, or type an address."];
+    [self startSearch];
+}
+
+- (void)disconnect {
+    [readyTimer invalidate];
+    readyTimer = nil;
+    [current release];
+    current = nil;
+    loaded = NO;
+    [web stopLoading];
+    [web loadHTMLString:@"<html><body style='background:#000'></body></html>" baseURL:nil];
+}
+
+/* ---- auto-connect, with a way out ---- */
+
+- (void)searchDone {
+    searched = YES;
+    [self decide];
+}
+
+- (void)decide {
+    if (!autoConnect || current || countdownTimer) return;
+    if ([hosts count] == 1) {
+        NSDictionary *h = [hosts objectAtIndex:0];
+        [self startCountdown:[h objectForKey:@"base"] name:[h objectForKey:@"name"]];
+    } else if ([hosts count] > 1) {
+        msg.text = [NSString stringWithFormat:@"Found %lu hosts. Pick one.", (unsigned long)[hosts count]];
+    } else {
+        NSString *saved = [[NSUserDefaults standardUserDefaults] stringForKey:kHostKey];
+        if ([saved length])
+            [self startCountdown:[NSString stringWithFormat:@"http://%@/", saved] name:saved];
+        else
+            msg.text = @"No host found yet. Is the host running on this Wi-Fi? You can also type its address.";
+    }
+}
+
+- (void)startCountdown:(NSString *)base name:(NSString *)name {
+    [autoBase release];
+    autoBase = [base copy];
+    [autoName release];
+    autoName = [name copy];
+    countdown = kCountdown;
+    [self setCancelShown:YES];
+    [self updateCountdown];
+    countdownTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 target:self
+                                                    selector:@selector(tick) userInfo:nil repeats:YES];
+}
+
+- (void)updateCountdown {
+    msg.text = [NSString stringWithFormat:@"Connecting to %@ in %d…", autoName, countdown];
+}
+
+- (void)tick {
+    if (--countdown > 0) { [self updateCountdown]; return; }
+    [self stopCountdown];
+    [self load:autoBase];
+}
+
+- (void)stopCountdown {
+    [countdownTimer invalidate];
+    countdownTimer = nil;
+    [self setCancelShown:NO];
+}
+
+- (void)cancelAuto {
+    [self stopCountdown];
+    autoConnect = NO;
+    msg.text = @"Auto-connect cancelled. Pick a host, or type an address.";
+}
+
+- (void)pickHost:(UIButton *)btn {
+    if (btn.tag < 0 || (NSUInteger)btn.tag >= [hosts count]) return;
+    [self stopCountdown];
+    autoConnect = NO;
+    [self load:[[hosts objectAtIndex:(NSUInteger)btn.tag] objectForKey:@"base"]];
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField *)tf {
@@ -177,6 +376,8 @@ static NSString *const kHostKey = @"host";
                    [NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if ([t length] == 0) return;
     [field resignFirstResponder];
+    [self stopCountdown];
+    autoConnect = NO;
     if ([t rangeOfString:@"://"].location == NSNotFound)
         t = [@"http://" stringByAppendingString:t];
     if ([t rangeOfString:@":" options:0 range:NSMakeRange(7, [t length] - 7)].location == NSNotFound)
@@ -188,7 +389,6 @@ static NSString *const kHostKey = @"host";
 /* ---- loading the display page ---- */
 
 - (void)load:(NSString *)base {
-    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(fallback) object:nil];
     [current release];
     current = [base copy];
     loaded = NO;
@@ -213,6 +413,8 @@ static NSString *const kHostKey = @"host";
 
 - (void)webViewDidFinishLoad:(UIWebView *)w {
     if (loaded || !current) return;
+    if (![[w stringByEvaluatingJavaScriptFromString:@"document.getElementById('s') ? '1' : ''"] isEqualToString:@"1"])
+        return;  /* the blank page from disconnect, not the display */
     loaded = YES;
     [readyTimer invalidate];
     readyTimer = nil;
@@ -222,28 +424,16 @@ static NSString *const kHostKey = @"host";
     [[NSUserDefaults standardUserDefaults] synchronize];
     field.text = hp;
     [field resignFirstResponder];
+    [browser stop];
     setup.hidden = YES;
 }
 
 - (void)webView:(UIWebView *)w didFailLoadWithError:(NSError *)e {
-    if ([e code] == NSURLErrorCancelled) return;
-    [self showSetup:[NSString stringWithFormat:@"Couldn't reach %@. Still looking…", current ?: @"the host"]];
-    [current release];
-    current = nil;
-    [self performSelector:@selector(retry) withObject:nil afterDelay:3.0];
-}
-
-- (void)retry {
-    if (current) return;     /* something else already connected */
+    if ([e code] == NSURLErrorCancelled || !current) return;
+    NSString *was = [[current retain] autorelease];
+    [self disconnect];
+    [self showSetup:[NSString stringWithFormat:@"Couldn't reach %@. Pick a host, or type an address.", was]];
     [self startSearch];
-    [self performSelector:@selector(fallback) withObject:nil afterDelay:4.0];
-}
-
-- (void)fallback {
-    if (current) return;
-    NSString *h = [[NSUserDefaults standardUserDefaults] stringForKey:kHostKey];
-    if ([h length]) [self load:[NSString stringWithFormat:@"http://%@/", h]];
-    else msg.text = @"No host found yet. Is the host running on this Wi-Fi? You can also type its address.";
 }
 
 /* ---- Bonjour ---- */
@@ -251,6 +441,8 @@ static NSString *const kHostKey = @"host";
 - (void)startSearch {
     [browser stop];
     [browser release];
+    [hosts removeAllObjects];
+    [self rebuildList];
     browser = [[NSNetServiceBrowser alloc] init];
     browser.delegate = self;
     [browser searchForServicesOfType:@"_ibillboard._tcp." inDomain:@"local."];
@@ -262,6 +454,23 @@ static NSString *const kHostKey = @"host";
     [s resolveWithTimeout:5.0];
 }
 
+- (void)netServiceBrowser:(NSNetServiceBrowser *)b didRemoveService:(NSNetService *)s moreComing:(BOOL)more {
+    NSString *name = [self displayName:s];
+    for (NSUInteger i = 0; i < [hosts count]; i++) {
+        if ([[[hosts objectAtIndex:i] objectForKey:@"name"] isEqualToString:name]) {
+            [hosts removeObjectAtIndex:i];
+            break;
+        }
+    }
+    [self rebuildList];
+}
+
+- (NSString *)displayName:(NSNetService *)s {
+    NSString *n = [s name];
+    if ([n hasPrefix:@"iBillboard on "]) n = [n substringFromIndex:14];
+    return n;
+}
+
 - (void)netServiceDidResolveAddress:(NSNetService *)s {
     for (NSData *d in [s addresses]) {
         const struct sockaddr *sa = (const struct sockaddr *)[d bytes];
@@ -270,7 +479,20 @@ static NSString *const kHostKey = @"host";
         char ip[INET_ADDRSTRLEN];
         if (!inet_ntop(AF_INET, &in4->sin_addr, ip, sizeof ip)) continue;
         NSString *base = [NSString stringWithFormat:@"http://%s:%d/", ip, (int)ntohs(in4->sin_port)];
-        if (!(current && [current isEqualToString:base])) [self load:base];
+        NSString *name = [self displayName:s];
+        BOOL known = NO;
+        for (NSDictionary *h in hosts)
+            if ([[h objectForKey:@"name"] isEqualToString:name]) known = YES;
+        if (!known) {
+            [hosts addObject:[NSDictionary dictionaryWithObjectsAndKeys:name, @"name", base, @"base", nil]];
+            [self rebuildList];
+            if (countdownTimer && [hosts count] > 1) {   /* a second host showed up: let the user choose */
+                [self stopCountdown];
+                msg.text = [NSString stringWithFormat:@"Found %lu hosts. Pick one.", (unsigned long)[hosts count]];
+            } else if (searched) {
+                [self decide];
+            }
+        }
         break;
     }
     [s stop];

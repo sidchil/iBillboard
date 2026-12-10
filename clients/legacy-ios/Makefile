@@ -10,7 +10,7 @@ include $(THEOS)/makefiles/common.mk
 
 APPLICATION_NAME = iBillboard
 iBillboard_FILES = main.m
-iBillboard_FRAMEWORKS = UIKit Foundation CoreGraphics
+iBillboard_FRAMEWORKS = UIKit Foundation CoreGraphics QuartzCore
 # Manual retain/release: ARC is not fully available on the oldest targets.
 iBillboard_CFLAGS = -fno-objc-arc
 # NSObject lives in CoreFoundation before iOS 7 and libobjc after; flat namespace finds it in either.

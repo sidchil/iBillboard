@@ -15,6 +15,7 @@ import json
 import os
 import re
 import secrets
+import select
 import socket
 import sys
 import threading
@@ -32,7 +33,7 @@ import render  # noqa: E402
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "repo")
 POLL_TIMEOUT = 20.0
-OFFLINE_AFTER = 45.0
+OFFLINE_GRACE = 10.0  # seconds past an expected poll before a silent device counts as offline
 ID_RE = re.compile(r"^[0-9a-f]{8}$")
 
 
@@ -55,6 +56,8 @@ class Device:
         self.dpr = 1.0
         self.ua = ""
         self.last_seen = 0.0
+        self.polling = 0       # long-polls currently open
+        self.gone = False      # said goodbye, or its connection dropped
 
     def geom(self):
         return (self.w, self.h, self.dpr)
@@ -108,23 +111,45 @@ class Host:
                 d = self.devices[dev_id] = Device(dev_id, free[0])
             d.w, d.h, d.dpr, d.ua = w, h, dpr, ua[:200]
             d.last_seen = time.time()
+            d.gone = False
             self.cv.notify_all()
             return d
 
-    def poll(self, dev_id, key):
+    def poll(self, dev_id, key, alive=lambda: True):
+        """Long-poll for a new frame. Returns None if the client hung up while waiting."""
         deadline = time.time() + POLL_TIMEOUT
         with self.cv:
-            while True:
-                d = self.devices.get(dev_id)
-                if d is None:
-                    return {"unknown": True}
-                d.last_seen = time.time()
-                k = self.frame_key(d)
-                left = deadline - time.time()
-                if k != key or left <= 0:
-                    ext = "jpg" if k.startswith("s") else "png"
-                    return {"k": k, "url": "/frame/%s/%s.%s" % (d.id, k, ext), "n": d.marker + 1}
-                self.cv.wait(left)
+            d = self.devices.get(dev_id)
+            if d is None:
+                return {"unknown": True}
+            d.gone = False
+            d.polling += 1
+            try:
+                while True:
+                    if self.devices.get(dev_id) is not d:
+                        return {"unknown": True}
+                    d.last_seen = time.time()
+                    if d.gone:
+                        return {"bye": True}
+                    k = self.frame_key(d)
+                    left = deadline - time.time()
+                    if k != key or left <= 0:
+                        ext = "jpg" if k.startswith("s") else "png"
+                        return {"k": k, "url": "/frame/%s/%s.%s" % (d.id, k, ext), "n": d.marker + 1}
+                    self.cv.wait(min(left, 1.0))
+                    if not alive():
+                        d.gone, d.last_seen = True, 0.0
+                        return None
+            finally:
+                d.polling -= 1
+                self.cv.notify_all()
+
+    def bye(self, dev_id):
+        with self.cv:
+            d = self.devices.get(dev_id)
+            if d is not None:
+                d.gone, d.last_seen = True, 0.0
+                self.cv.notify_all()
 
     def frame(self, dev_id):
         with self.cv:
@@ -201,6 +226,11 @@ class Host:
             self.devices.pop(dev_id, None)
             self._changed()
 
+    def _online(self, d, now):
+        if d.gone:
+            return False
+        return d.polling > 0 or now - d.last_seen < POLL_TIMEOUT + OFFLINE_GRACE
+
     def state(self):
         now = time.time()
         with self.cv:
@@ -210,7 +240,7 @@ class Host:
                 "has_debug": self.debug_jpg is not None, "show_ver": self.show_ver,
                 "devices": [{
                     "id": d.id, "n": d.marker + 1, "w": d.w, "h": d.h, "dpr": d.dpr, "ua": d.ua,
-                    "online": now - d.last_seen < OFFLINE_AFTER,
+                    "online": self._online(d, now),
                     "calibrated": self._calibrated(d),
                     "rms_px": round(self.layout.rms[d.marker], 2) if self._calibrated(d) else None,
                 } for d in sorted(self.devices.values(), key=lambda x: x.marker)],
@@ -226,6 +256,16 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         if "/api/poll" not in self.path and "/api/state" not in self.path:
             sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
+
+    def alive(self):
+        """False once the client has closed the connection (app killed, page closed)."""
+        try:
+            readable, _, _ = select.select([self.connection], [], [], 0)
+            if not readable:
+                return True
+            return self.connection.recv(1, socket.MSG_PEEK) != b""
+        except OSError:
+            return False
 
     def send(self, code, body, ctype="application/json", cache=False):
         if isinstance(body, (dict, list)):
@@ -308,7 +348,14 @@ class Handler(BaseHTTPRequestHandler):
                                float(q.get("dpr", 1) or 1), self.headers.get("User-Agent", ""))
                 return self.send(200, {"id": d.id, "n": d.marker + 1})
             if p == "/api/poll":
-                return self.send(200, HOST.poll(q.get("id", ""), q.get("k", "")))
+                r = HOST.poll(q.get("id", ""), q.get("k", ""), self.alive)
+                if r is None:
+                    self.close_connection = True
+                    return
+                return self.send(200, r)
+            if p == "/api/bye":
+                HOST.bye(q.get("id", ""))
+                return self.send(200, {"ok": True})
             if p == "/api/state":
                 return self.send(200, HOST.state())
             m = re.match(r"^/frame/([0-9a-f]{8})/", p)
