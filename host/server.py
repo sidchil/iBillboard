@@ -351,10 +351,36 @@ def main():
     print("iBillboard host running")
     print("  devices: http://%s:%d/" % (ip, args.port))
     print("  admin:   http://%s:%d/admin" % (ip, args.port))
+    zc = advertise(ip, args.port)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        if zc:
+            zc.unregister_all_services()
+            zc.close()
+
+
+def advertise(ip, port):
+    """Announce the host over Bonjour (_ibillboard._tcp) so native clients find it."""
+    try:
+        from zeroconf import ServiceInfo, Zeroconf
+    except ImportError:
+        print("  (bonjour off: pip install zeroconf to let native clients find this host)")
+        return None
+    name = socket.gethostname().split(".")[0] or "host"
+    info = ServiceInfo("_ibillboard._tcp.local.", "iBillboard on %s._ibillboard._tcp.local." % name,
+                       addresses=[socket.inet_aton(ip)], port=port,
+                       server="ibillboard-%s.local." % name.lower())
+    try:
+        zc = Zeroconf()
+        zc.register_service(info, allow_name_change=True)
+    except Exception as e:  # never let discovery stop the server
+        print("  (bonjour failed: %s)" % e)
+        return None
+    print("  bonjour: advertising _ibillboard._tcp")
+    return zc
 
 
 if __name__ == "__main__":
