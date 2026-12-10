@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
 <title>iBillboard admin</title>
 <style>
   body { font: 15px -apple-system, Helvetica, Arial, sans-serif; margin: 0; padding: 16px; background: #111; color: #eee; max-width: 900px; }
@@ -11,72 +12,140 @@
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   button, label.btn { background: #2b6cff; color: #fff; border: 0; border-radius: 8px; padding: 10px 14px; font: inherit; cursor: pointer; }
   button.alt, label.alt { background: #333; }
+  button.small { padding: 4px 9px; font-size: 13px; }
   input[type=file] { display: none; }
+  select { font: inherit; background: #222; color: #eee; border: 1px solid #444; border-radius: 6px; padding: 6px; }
   table { border-collapse: collapse; width: 100%; font-size: 13px; }
   td, th { text-align: left; padding: 5px 6px; border-bottom: 1px solid #262626; }
   .ok { color: #4caf50; } .bad { color: #ff6b6b; } .dim { color: #777; }
   img.dbg { max-width: 100%; border-radius: 6px; margin-top: 8px; display: block; }
   #msg { margin-top: 10px; min-height: 1.2em; }
   ol { padding-left: 20px; color: #bbb; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .tab { background: #222; border: 1px solid #333; border-radius: 8px; padding: 7px 11px; cursor: pointer; }
+  .tab.on { border-color: #2b6cff; background: #1a2a4f; }
+  .star { color: #f5c518; }
 </style>
 </head>
 <body>
 <h1>iBillboard</h1>
 <ol>
-  <li>On every display device open <b id="url"></b> (Add to Home Screen for fullscreen). Set Auto-Lock to Never and brightness to max.</li>
+  <li>On every display device open <b id="url"></b> (or the iBillboard app). Set Auto-Lock to Never and brightness to max.</li>
   <li>Lay the devices out. Each shows a marker.</li>
   <li>Take one photo of all of them (whole screens visible, avoid glare), then upload it here.</li>
 </ol>
 
+<h2>Instances</h2>
+<div class="tabs" id="tabs"></div>
+<div class="row">
+  <button onclick="newInstance()">New instance</button>
+  <button class="alt" onclick="renameInstance()">Rename</button>
+  <button class="alt" id="mkdefault" onclick="call('/api/instance/default')">Make default</button>
+  <button class="alt" onclick="closeInstance()">Close</button>
+</div>
+<p class="dim">&#9733; = the default instance: new devices join it. Close an instance to forget it (save it first to keep it).</p>
+
+<h2>Save</h2>
+<div class="row">
+  <button class="alt" onclick="saveToHost()">Save on this host</button>
+  <button class="alt" onclick="download()">Download .zip</button>
+  <label class="btn alt">Open .zip<input type="file" accept=".zip,application/zip" onchange="openZip(this)"></label>
+</div>
+<table><tbody id="lib"></tbody></table>
+
 <h2>Calibrate</h2>
 <div class="row">
-  <button class="alt" onclick="post('/api/set?mode=markers')">Show markers</button>
+  <button class="alt" onclick="call('/api/set?mode=markers')">Show markers</button>
   <label class="btn">Take / upload calibration photo<input type="file" accept="image/*" capture="environment" onchange="upload('/api/photo', this)"></label>
-  <button class="alt" onclick="post('/api/rotate')">Rotate 90&deg;</button>
+  <button class="alt" onclick="call('/api/rotate')">Rotate 90&deg;</button>
 </div>
 <div id="msg"></div>
 
 <h2>Content</h2>
 <div class="row">
   <label class="btn">Show a picture<input type="file" accept="image/*" onchange="upload('/api/content', this)"></label>
-  <button class="alt" onclick="post('/api/set?test=1')">Test pattern</button>
-  <button class="alt" onclick="post('/api/set?fit=cover')">Fill</button>
-  <button class="alt" onclick="post('/api/set?fit=contain')">Fit</button>
+  <button class="alt" onclick="call('/api/set?test=1')">Test pattern</button>
+  <button class="alt" onclick="call('/api/set?fit=cover')">Fill</button>
+  <button class="alt" onclick="call('/api/set?fit=contain')">Fit</button>
 </div>
 <p class="dim" id="summary"></p>
 
 <h2>Devices</h2>
-<table><thead><tr><th>#</th><th>Viewport</th><th>Status</th><th>Error</th><th>Browser</th><th></th></tr></thead><tbody id="devs"></tbody></table>
+<table><thead><tr><th>#</th><th>Viewport</th><th>Status</th><th>Error</th><th>Browser</th><th>Instance</th><th></th></tr></thead><tbody id="devs"></tbody></table>
 
 <h2>Last calibration</h2>
 <div id="imgs"></div>
 
 <script>
-document.getElementById('url').textContent = location.origin + '/';
 const $ = (id) => document.getElementById(id);
+$('url').textContent = location.origin + '/';
+const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 function msg(t, cls) { $('msg').className = cls || ''; $('msg').textContent = t; }
 
+let cur = localStorage.getItem('ibb_admin_inst') || '';
+let state = null;
+function select(id) { cur = id; localStorage.setItem('ibb_admin_inst', id); lastImg = ''; refresh(); }
+const withInst = (url) => url + (url.includes('?') ? '&' : '?') + 'inst=' + encodeURIComponent(cur);
+
 async function post(url, body) {
-  const r = await fetch(url, { method: 'POST', body });
-  const j = await r.json();
+  const r = await fetch(url, { method: 'POST', body, headers: { 'X-IBB': '1' } });
+  let j;
+  try { j = await r.json(); } catch (e) { j = { error: 'HTTP ' + r.status }; }
   if (j.error) msg(j.error, 'bad');
-  refresh();
+  await refresh();
   return j;
 }
+const call = (url, body) => post(withInst(url), body);
 
 async function upload(url, input) {
   const f = input.files[0];
   input.value = '';
   if (!f) return;
   msg('Uploading ' + Math.round(f.size / 1024) + ' KB…');
-  const j = await post(url, f);
+  const j = await call(url, f);
   if (j.error) return;
   if (url === '/api/photo') {
     let t = 'Found ' + j.found.length + ' device(s): ' + j.found.map(n => '#' + n).join(' ');
     if (j.missing.length) t += ' — NOT found: ' + j.missing.map(n => '#' + n).join(' ');
-    if (j.unregistered.length) t += ' — markers from unknown devices: ' + j.unregistered.join(' ');
+    if (j.unregistered.length) t += ' — markers from devices not in this instance: ' + j.unregistered.join(' ');
     msg(t, j.missing.length ? 'bad' : 'ok');
   } else msg('Content updated.', 'ok');
+}
+
+async function newInstance() {
+  const name = prompt('Name for the new instance:', 'Instance ' + (state.instances.length + 1));
+  if (name === null) return;
+  const take = state.devices.length && confirm('Move the ' + state.devices.length + ' device(s) in "' + state.name + '" to the new instance?');
+  const j = await post('/api/instance/new?name=' + encodeURIComponent(name) + (take ? '&take=' + encodeURIComponent(cur) : ''));
+  if (j.id) select(j.id);
+}
+async function renameInstance() {
+  const name = prompt('Rename instance:', state.name);
+  if (name) call('/api/instance/rename?name=' + encodeURIComponent(name));
+}
+async function closeInstance() {
+  if (!confirm('Close "' + state.name + '"? Its devices move to the default instance. Unsaved, it is gone for good.')) return;
+  const j = await call('/api/instance/close');
+  if (j.id) select(j.id);
+}
+async function saveToHost() {
+  const j = await call('/api/library/save');
+  if (j.name) msg('Saved on this host as "' + j.name + '".', 'ok');
+}
+function download() { location.href = withInst('/api/instance/download'); }
+async function openZip(input) {
+  const f = input.files[0];
+  input.value = '';
+  if (!f) return;
+  const j = await post('/api/instance/upload', f);
+  if (j.id) { msg('Opened "' + f.name + '".', 'ok'); select(j.id); }
+}
+async function openSaved(name) {
+  const j = await post('/api/library/open?name=' + encodeURIComponent(name));
+  if (j.id) { msg('Opened "' + name + '".', 'ok'); select(j.id); }
+}
+async function deleteSaved(name) {
+  if (confirm('Delete the saved instance "' + name + '" from this host?')) post('/api/library/delete?name=' + encodeURIComponent(name));
 }
 
 function ua(s) {
@@ -84,19 +153,45 @@ function ua(s) {
   return m ? (m[2] ? m[1] + ' iOS ' + m[2].replace(/_/g, '.') : m[1]) : s.slice(0, 40);
 }
 
-let lastVer = -1;
+let lastImg = '';
 async function refresh() {
-  const s = await (await fetch('/api/state')).json();
-  $('summary').textContent = 'Mode: ' + s.mode + ' · content: ' + s.content + ' · ' + (s.fit === 'cover' ? 'fill' : 'fit') + (s.quarter_turns ? ' · rotated ' + s.quarter_turns * 90 + '°' : '');
+  const s = await (await fetch('/api/state?inst=' + encodeURIComponent(cur))).json();
+  state = s;
+  if (s.id !== cur) { cur = s.id; localStorage.setItem('ibb_admin_inst', cur); }
+
+  $('tabs').innerHTML = s.instances.map(i => `<span class="tab${i.id === cur ? ' on' : ''}" data-id="${esc(i.id)}">${i.default ? '<span class=star>&#9733;</span> ' : ''}${esc(i.name)} <span class=dim>${i.online}/${i.devices}</span></span>`).join('');
+  document.querySelectorAll('.tab').forEach(t => t.onclick = () => select(t.dataset.id));
+  $('mkdefault').disabled = s.instances.some(i => i.id === cur && i.default);
+
+  $('summary').textContent = s.name + ' · mode: ' + s.mode + ' · content: ' + s.content + ' · ' + (s.fit === 'cover' ? 'fill' : 'fit') + (s.quarter_turns ? ' · rotated ' + s.quarter_turns * 90 + '°' : '');
+  const opts = (sel) => s.instances.map(i => `<option value="${esc(i.id)}"${i.id === sel ? ' selected' : ''}>${esc(i.name)}</option>`).join('');
   $('devs').innerHTML = s.devices.map(d => `<tr>
-    <td><b>#${d.n}</b></td><td>${d.w}×${d.h} @${d.dpr}x</td>
+    <td><b>#${esc(d.n)}</b></td><td>${d.w ? esc(d.w + '×' + d.h + ' @' + d.dpr + 'x') : '<span class=dim>not seen yet</span>'}</td>
     <td>${d.online ? '<span class=ok>online</span>' : '<span class=bad>offline</span>'} ${d.calibrated ? '<span class=ok>placed</span>' : '<span class=dim>not placed</span>'}</td>
-    <td>${d.rms_px == null ? '' : d.rms_px + ' px'}</td><td class=dim>${ua(d.ua)}</td>
-    <td><button class=alt onclick="post('/api/forget?id=${d.id}')">forget</button></td></tr>`).join('');
-  if (s.has_debug && s.show_ver !== lastVer) {
-    lastVer = s.show_ver;
-    $('imgs').innerHTML = `<img class=dbg src="/preview.png?${s.show_ver}"><img class=dbg src="/debug.jpg?${s.show_ver}">`;
+    <td>${d.rms_px == null ? '' : esc(d.rms_px) + ' px'}</td><td class=dim>${esc(ua(d.ua))}</td>
+    <td><select data-dev="${esc(d.id)}">${opts(cur)}</select></td>
+    <td><button class="alt small" data-forget="${esc(d.id)}">forget</button></td></tr>`).join('');
+  document.querySelectorAll('select[data-dev]').forEach(el => el.onchange = () =>
+    post('/api/move?id=' + encodeURIComponent(el.dataset.dev) + '&inst=' + encodeURIComponent(el.value)));
+  document.querySelectorAll('button[data-forget]').forEach(el => el.onclick = () =>
+    post('/api/forget?id=' + encodeURIComponent(el.dataset.forget)));
+
+  const key = s.id + ':' + s.show_ver;
+  if (key !== lastImg) {
+    lastImg = key;
+    const v = encodeURIComponent(key);
+    $('imgs').innerHTML = (s.has_layout ? `<img class=dbg src="${esc(withInst('/preview.png') + '&v=' + v)}">` : '') +
+      (s.has_debug ? `<img class=dbg src="${esc(withInst('/debug.jpg') + '&v=' + v)}">` : '') ||
+      '<p class=dim>Not calibrated yet.</p>';
   }
+
+  const lib = await (await fetch('/api/library')).json();
+  $('lib').innerHTML = lib.length ? lib.map(x => `<tr><td>${esc(x.name)}</td>
+    <td class=dim>${esc(new Date(x.saved * 1000).toLocaleString())} · ${esc(Math.round(x.size / 1024))} KB</td>
+    <td><button class="small" data-open="${esc(x.name)}">open</button> <button class="alt small" data-del="${esc(x.name)}">delete</button></td></tr>`).join('')
+    : '<tr><td class=dim>Nothing saved on this host yet.</td></tr>';
+  document.querySelectorAll('button[data-open]').forEach(el => el.onclick = () => openSaved(el.dataset.open));
+  document.querySelectorAll('button[data-del]').forEach(el => el.onclick = () => deleteSaved(el.dataset.del));
 }
 refresh();
 setInterval(refresh, 2000);
