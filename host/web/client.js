@@ -82,6 +82,7 @@
       if (!r) { status('iBillboard #' + num + ': host unreachable, retrying&hellip;'); setTimeout(function () { if (g === gen) hello(); }, 2000); return; }
       if (r.unknown) { hello(); return; }
       if (r.bye) { if (!hidden()) hello(); return; }
+      if (r.cv && pageVer && r.cv !== pageVer) { location.reload(); return; }
       if (typeof r.l === 'number' && !drag && Math.abs(r.l - level) > 0.004) setLevel(r.l, false);
       if (r.k !== key) {
         key = r.k;
@@ -93,8 +94,9 @@
     });
   }
 
+  var shown = null;
   function show(url, g) {
-    var pre = new Image();
+    var pre = shown = new Image();
     pre.onload = function () {
       if (g !== gen) return;
       img.style.width = W + 'px';
@@ -112,28 +114,36 @@
   function startLive(base) {
     if (live && live.base === base) return;
     stopLive();
-    live = { base: base, n: 0, errs: 0 };
+    live = { base: base, n: 0, shown: 0, errs: 0, pre: {} };
     liveNext(live);
+    liveNext(live); /* two requests in flight: the next frame travels while this one shows */
   }
   function stopLive() { live = null; }
   function liveNext(L) {
     if (live !== L) return;
-    var pre = new Image();
+    var n = ++L.n, pre = new Image(), done = false, t0 = (new Date()).getTime();
+    L.pre[n] = pre; /* keep it referenced, or older WebKit may collect it before it loads */
+    function next(wait) {
+      if (done) return;
+      done = true;
+      delete L.pre[n];
+      if (live === L) setTimeout(function () { liveNext(L); }, wait);
+    }
     pre.onload = function () {
       if (live !== L) return;
       L.errs = 0;
-      img.style.width = W + 'px';
-      img.style.height = H + 'px';
-      img.src = pre.src;
-      liveNext(L);
+      L.took = (new Date()).getTime() - t0;
+      if (n > L.shown) { /* skip a frame that arrives after a newer one */
+        L.shown = n;
+        img.style.width = W + 'px';
+        img.style.height = H + 'px';
+        img.src = pre.src;
+      }
+      next(0);
     };
-    pre.onerror = function () { /* no new frame yet, or the network hiccuped */
-      if (live !== L) return;
-      L.errs++;
-      setTimeout(function () { liveNext(L); }, L.errs > 5 ? 1000 : 30);
-    };
-    L.n++;
-    pre.src = L.base + L.n + '.jpg';
+    pre.onerror = function () { L.errs++; L.took = -((new Date()).getTime() - t0); next(L.errs > 5 ? 1000 : 100); };
+    setTimeout(function () { next(0); }, 15000); /* watchdog: a request that never finishes */
+    pre.src = L.base + n + '.jpg' + (L.took !== undefined ? '?t=' + L.took : ''); /* how long the last one took, for the host's log */
   }
 
   function onResize() {

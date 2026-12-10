@@ -84,7 +84,7 @@ class Device:
         self.cap = "v"         # "v" plays video inline, "j" gets the JPEG flipbook
         self.model = ""        # hw.machine, reported by the app (e.g. "iPhone4,1")
         self.backlight = False # the app can set the real screen brightness
-        self.live_seq = 0      # last mirrored frame sent to this device
+        self.live_seq = (None, 0)  # (capture, last frame of it sent to this device)
 
     def geom(self):
         return (self.w, self.h, self.dpr)
@@ -363,7 +363,8 @@ class Host:
                     lv = self.level(d)
                     if k != key or left <= 0 or (level is not None and abs(level - lv) > 0.004):
                         ext = "png" if k[0] in "mw" else "jpg"
-                        r = {"k": k, "url": "/frame/%s/%s.%s" % (d.id, k, ext), "n": self._marker(d) + 1, "l": lv}
+                        r = {"k": k, "url": "/frame/%s/%s.%s" % (d.id, k, ext), "n": self._marker(d) + 1, "l": lv,
+                             "cv": client_version()}
                         if k.startswith("v"):
                             r["video"] = self._video_for(self.instances[d.inst], d)
                         if k.startswith("l"):
@@ -612,19 +613,22 @@ class Host:
             inst = self.instances[d.inst]
             if not self._calibrated(inst, d):
                 return None
-            mk, after = self._marker(d), d.live_seq
+            mk = self._marker(d)
+            after = d.live_seq[1] if d.live_seq[0] is m else 0  # a new capture counts from 0 again
             lay, fit = inst.layout, inst.fit
-            scale = min(d.dpr, 2.0) if d.cap == "v" else 1.0  # old devices decode JPEG slowly
-        seq, img = m.next(after)
+            scale = 1.0  # point size: a quarter of the data of Retina pixels, so frames keep up over Wi-Fi
+        seq, img = m.next(after, 4.0)
+        if img is None:  # nothing changed on screen for a while: send the current picture again
+            seq, img = m.next(0, 0)
         if img is None:
             return b""
-        d.live_seq = seq
+        d.live_seq = (m, seq)
         W, H = max(1, int(d.w * scale)), max(1, int(d.h * scale))
         A = render.world_to_source(lay.canvas, (img.shape[1], img.shape[0]), fit)
         M = (A @ lay.S[mk] @ np.diag([1.0 / scale, 1.0 / scale, 1.0]))[:2]
         out = cv2.warpAffine(img, M, (W, H), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
                              borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
-        ok, jpg = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 70])
+        ok, jpg = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 75])
         return jpg.tobytes() if ok else b""
 
     def forget_all(self, inst_id):
@@ -956,8 +960,8 @@ class Handler(BaseHTTPRequestHandler):
                 jpg = HOST.live_frame(lm.group(1), int(lm.group(2)))
                 if jpg is None:
                     return self.send(404, "not mirroring", "text/plain")
-                if not jpg:  # nothing new yet: the page asks again
-                    return self.send(204, b"", "image/jpeg")
+                if not jpg:  # no picture captured yet
+                    return self.send(503, "no picture yet", "text/plain")
                 # each frame's URL is unique, so the page may keep it for the swap from preload to screen
                 return self.send(200, jpg, "image/jpeg", headers={"Cache-Control": "private, max-age=60"})
             if p == "/api/screens":
