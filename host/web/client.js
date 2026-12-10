@@ -6,6 +6,7 @@
   var img = document.getElementById('f');
   var st = document.getElementById('s');
   var id = loadId(), key = '', num = 0, W = 0, H = 0, DPR = 1, gen = 0, statusOn = true;
+  var pageVer = '';
 
   function loadId() {
     try { if (window.localStorage && localStorage.getItem('ibb_id')) return localStorage.getItem('ibb_id'); } catch (e) {}
@@ -64,9 +65,11 @@
     var g = ++gen;
     measure();
     status('iBillboard: connecting&hellip; ' + W + '&times;' + H + ' @' + DPR + 'x');
-    get('/api/hello?id=' + id + '&w=' + W + '&h=' + H + '&dpr=' + DPR, function (r) {
+    get('/api/hello?id=' + id + '&w=' + W + '&h=' + H + '&dpr=' + DPR + '&cap=' + (INLINE ? 'v' : 'j'), function (r) {
       if (g !== gen) return;
       if (!r || !r.id) { setTimeout(function () { if (g === gen) hello(); }, 2000); return; }
+      /* the host has a newer version of this page: load it */
+      if (r.cv) { if (pageVer && pageVer !== r.cv) { location.reload(); return; } pageVer = r.cv; }
       id = r.id; num = r.n; saveId(id);
       key = '';
       poll(g);
@@ -79,7 +82,11 @@
       if (!r) { status('iBillboard #' + num + ': host unreachable, retrying&hellip;'); setTimeout(function () { if (g === gen) hello(); }, 2000); return; }
       if (r.unknown) { hello(); return; }
       if (r.bye) { if (!hidden()) hello(); return; }
-      if (r.k !== key) { key = r.k; show(r.url, g); }
+      if (r.k !== key) {
+        key = r.k;
+        if (!r.video || !V || V.mp4 !== r.video.mp4) show(r.url, g); /* still, or a video's first frame */
+        if (r.video) video(r.video); else stopVideo();
+      }
       poll(g);
     });
   }
@@ -145,7 +152,10 @@
   function canKeepAwake() { return !!navigator.wakeLock || 'playsInline' in document.createElement('video'); }
   function awake() { return !!lock || !!(vid && !vid.paused && vid.currentTime > 0); }
   function awakeHint() {
-    if (hint) hint.style.display = canKeepAwake() && !awake() && !hidden() ? 'block' : 'none';
+    if (!hint) return;
+    var t = needTap || (canKeepAwake() && !awake() ? 'Tap once to keep the screen awake' : '');
+    if (t && hint.innerHTML !== t) hint.innerHTML = t;
+    hint.style.display = t && !hidden() ? 'block' : 'none';
   }
   setInterval(awakeHint, 2000);
   if (document.addEventListener) {
@@ -190,6 +200,135 @@
     document.addEventListener('webkitvisibilitychange', onVisibility, false);
   }
 
+  /* ---- video ----
+   * Every device plays its own clip, positioned by the host's clock: at host time T the
+   * clip is at ((T - start) / 1000) mod dur seconds. Small drift is fixed by nudging the
+   * playback rate, big drift by seeking. Safari on iPhones before iOS 10 can only play
+   * video fullscreen, so those show a JPEG flipbook instead (the native app and iPads can). */
+  var UA = navigator.userAgent;
+  var NATIVE = /[?&]native=1/.test(location.search);
+  var INLINE = (function () {
+    var v = document.createElement('video');
+    if (!v.canPlayType || !v.canPlayType('video/mp4')) return false;
+    if (NATIVE || /iPad/.test(UA) || !/iPhone|iPod/.test(UA)) return true;
+    return 'playsInline' in v;
+  })();
+  var V = null, vel = null, aud = null, vtimer = null, flipTimer = null, flipIdx = -1, vgen = 0;
+  var clockOff = 0, clockAt = 0, needTap = '';
+
+  function hostNow() { return (new Date()).getTime() + clockOff; }
+  function syncClock() { /* keep the sample with the shortest round trip */
+    var best = 1e9, n = 0;
+    function one() {
+      var t0 = (new Date()).getTime();
+      get('/api/time', function (r) {
+        var t1 = (new Date()).getTime();
+        if (r && r.t && t1 - t0 < best) { best = t1 - t0; clockOff = r.t + (t1 - t0) / 2 - t1; }
+        if (++n < 6) one();
+      });
+    }
+    clockAt = (new Date()).getTime();
+    one();
+  }
+  function wanted(v) { /* where the clip should be now, in seconds; -1 before it starts */
+    var t = hostNow();
+    if (t < v.start) return -1;
+    return ((t - v.start) / 1000) % v.dur;
+  }
+  function setRate(el, r) { try { if (el.playbackRate !== r) el.playbackRate = r; } catch (e) {} }
+  function playEl(el) { try { var p = el.play(); if (p && p['catch']) p['catch'](function () {}); } catch (e) {} }
+  function follow(el, v, seekAt) { /* keep a media element in step with the host clock */
+    var want = wanted(v);
+    if (want < 0) { if (!el.paused) el.pause(); return; }
+    if (el.paused) { try { el.currentTime = want; } catch (e) {} playEl(el); return; }
+    var drift = el.currentTime - want;
+    if (drift > v.dur / 2) drift -= v.dur;
+    if (drift < -v.dur / 2) drift += v.dur;
+    if (drift > seekAt || drift < -seekAt) { try { el.currentTime = (want + 0.1) % v.dur; } catch (e) {} setRate(el, 1); }
+    else if (drift > 0.03 || drift < -0.03) setRate(el, 1 - Math.max(-0.08, Math.min(0.08, drift)));
+    else setRate(el, 1);
+  }
+  function media(tag) {
+    var el = document.createElement(tag);
+    el.setAttribute('preload', 'auto');
+    el.setAttribute('loop', '');
+    el.loop = true;
+    return el;
+  }
+
+  function video(v) {
+    if ((new Date()).getTime() - clockAt > 60000) syncClock();
+    var same = V && V.mp4 === v.mp4 && V.start === v.start;
+    if (!same) {
+      stopVideo(true);
+      V = v; vgen++;
+      if (INLINE) {
+        vel = media('video');
+        vel.muted = true;
+        vel.setAttribute('muted', '');
+        vel.setAttribute('playsinline', '');
+        vel.setAttribute('webkit-playsinline', '');
+        vel.style.cssText = 'position:absolute;left:0;top:0;width:' + W + 'px;height:' + H + 'px;visibility:hidden;object-fit:fill;background:#000;';
+        vel.src = v.mp4;
+        document.body.insertBefore(vel, st);
+        if (vel.load) vel.load();
+      } else if (v.jpg) {
+        flipIdx = -1;
+        flip(vgen);
+      }
+      vtimer = setInterval(vtick, 400);
+    }
+    V = v;
+    sound(v);
+    vtick();
+  }
+  function stopVideo(keepSound) {
+    if (vtimer) { clearInterval(vtimer); vtimer = null; }
+    if (flipTimer) { clearTimeout(flipTimer); flipTimer = null; }
+    if (vel) { try { vel.pause(); } catch (e) {} vel.removeAttribute('src'); if (vel.load) vel.load(); vel.parentNode.removeChild(vel); vel = null; }
+    if (!keepSound) sound(null);
+    V = null; vgen++;
+    needTap = '';
+  }
+  function vtick() {
+    if (!V) return;
+    if (vel) {
+      follow(vel, V, 0.25);
+      if (!vel.paused && vel.currentTime > 0) vel.style.visibility = 'visible';
+    }
+    if (aud) follow(aud, V, 0.35);
+    needTap = (aud && aud.paused && wanted(V) >= 0) ? 'Tap for sound' :
+              (vel && vel.paused && wanted(V) >= 0) ? 'Tap to start the video' : '';
+    awakeHint();
+  }
+  function flip(g) { /* flipbook: show the frame for now, then the next */
+    if (!V || g !== vgen) return;
+    var want = wanted(V);
+    var idx = want < 0 ? 0 : Math.floor(want * V.jfps) % V.jn;
+    if (idx === flipIdx) { flipTimer = setTimeout(function () { flip(g); }, 40); return; }
+    var p = new Image();
+    p.onload = function () { if (g !== vgen) return; img.src = p.src; flipIdx = idx; flip(g); };
+    p.onerror = function () { if (g === vgen) flipTimer = setTimeout(function () { flip(g); }, 500); };
+    p.src = V.jpg + idx + '.jpg';
+  }
+  function sound(v) {
+    if (v && v.sound && v.audio) {
+      if (!aud) { aud = media('audio'); document.body.appendChild(aud); }
+      if (aud.getAttribute('src') !== v.audio) { aud.src = v.audio; if (aud.load) aud.load(); }
+    } else if (aud) {
+      try { aud.pause(); } catch (e) {}
+      aud.removeAttribute('src');
+      if (aud.load) aud.load();
+      aud.parentNode.removeChild(aud);
+      aud = null;
+    }
+  }
+  function tapPlay() { /* a tap lets playback with sound start */
+    if (aud && aud.paused) playEl(aud);
+    if (vel && vel.paused) playEl(vel);
+  }
+  syncClock();
+
   window.onresize = onResize;
   window.onorientationchange = onResize;
   document.ontouchmove = function (e) { if (e && e.preventDefault) e.preventDefault(); return false; };
@@ -202,6 +341,7 @@
     lastTap = now;
     statusOn = !statusOn; st.style.display = statusOn ? 'block' : 'none';
     keepAwake();
+    tapPlay();
     goFullscreen();
   }
   document.onclick = tap;

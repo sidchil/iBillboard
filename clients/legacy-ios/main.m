@@ -89,6 +89,9 @@ static const int kCountdown = 3;
     web.opaque = YES;
     web.scalesPageToFit = NO;
     web.delegate = self;
+    /* play the wall's video in place, without a tap (both exist since iOS 4) */
+    web.allowsInlineMediaPlayback = YES;
+    web.mediaPlaybackRequiresUserAction = NO;
     for (UIView *v in web.subviews) {      /* no rubber-banding; works on iOS 4 too */
         if ([v isKindOfClass:[UIScrollView class]]) {
             ((UIScrollView *)v).bounces = NO;
@@ -393,7 +396,9 @@ static const int kCountdown = 3;
     current = [base copy];
     loaded = NO;
     msg.text = [NSString stringWithFormat:@"Connecting to %@…", base];
-    NSURLRequest *r = [NSURLRequest requestWithURL:[NSURL URLWithString:base]
+    /* ?native=1 tells the page it can play video inline */
+    NSURL *u = [NSURL URLWithString:[base stringByAppendingString:@"?native=1"]];
+    NSURLRequest *r = [NSURLRequest requestWithURL:u
                                        cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                    timeoutInterval:10];
     [web loadRequest:r];

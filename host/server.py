@@ -10,6 +10,8 @@ Devices open  http://<host-ip>:8080/        (Add to Home Screen for fullscreen)
 You open      http://<host-ip>:8080/admin   (e.g. on the phone taking the photo)
 """
 import argparse
+import shutil
+import tempfile
 import io
 import json
 import os
@@ -29,12 +31,15 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import calib  # noqa: E402
 import render  # noqa: E402
+import video  # noqa: E402
 from instances import Instance, clean_name, load_zip, slug  # noqa: E402
 
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "repo")
 STORE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "instances")
-MAX_BODY = 64 << 20   # largest upload accepted (photos, pictures, instance zips)
+MAX_BODY = 64 << 20   # largest upload kept in memory (photos, pictures)
+MAX_FILE_UPLOAD = (4 << 30) + (64 << 20)  # videos, and instance zips that contain one
+MEDIA_RE = re.compile(r"^/media/([0-9a-f]{8})/([0-9a-f]{12})(\.mp4|\.m4a|/(\d{1,7})\.jpg)$")
 LIB_RE = re.compile(r"^[a-z0-9-]{1,60}$")
 POLL_TIMEOUT = 20.0
 OFFLINE_GRACE = 10.0  # seconds past an expected poll before a silent device counts as offline
@@ -44,6 +49,11 @@ FONTS = {"cormorant-garamond-latin.woff2": "font/woff2", "cormorant-garamond.wof
 # Admin page: only this host's own script, styles, fonts and images; no framing, no forms elsewhere.
 ADMIN_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; "
              "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+
+def client_version():
+    """Changes whenever the device page's files change, so open pages know to reload."""
+    return "%x" % int(sum(os.stat(os.path.join(WEB, f)).st_mtime for f in ("client.html", "client.js")))
 
 
 def decode_image(data):
@@ -68,6 +78,7 @@ class Device:
         self.last_seen = 0.0
         self.polling = 0       # long-polls currently open
         self.gone = False      # said goodbye, or its connection dropped
+        self.cap = "v"         # "v" plays video inline, "j" gets the JPEG flipbook
 
     def geom(self):
         return (self.w, self.h, self.dpr)
@@ -83,8 +94,13 @@ class Host:
         self.default = None        # instance new devices join
         self.store = store_dir     # saved instances (library) and the autosaved session
         self.session_dir = os.path.join(store_dir, "_session")
+        self.tmp_dir = os.path.join(store_dir, "_tmp")
         os.makedirs(self.session_dir, exist_ok=True)
-        self._load_session()
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+        os.makedirs(self.tmp_dir, exist_ok=True)
+        self.host_audio = video.HostAudio()
+        with self.cv:
+            self._load_session()
         if not self.instances:
             self._new("Instance 1")
 
@@ -110,9 +126,107 @@ class Host:
         inst.show_ver += 1
         inst.frames.clear()
         inst.prepared = None
+        self._kick(inst)
         self.cv.notify_all()
         if save:
             self._save_session()
+
+    # ---- video (call with self.cv held) ----
+
+    def _media(self, inst_id):
+        return os.path.join(self.store, "_media", inst_id)
+
+    def _video_on(self, inst):
+        return bool(inst.video_src and inst.video_ready and inst.video_ready == inst.video_want)
+
+    def _kick(self, inst):
+        """Make sure the clips for the current layout exist, or are being made."""
+        if not inst.video_src or inst.layout is None:
+            inst.video_want = None
+            if inst.job:
+                inst.job.cancel()
+                inst.job = None
+            return
+        flip = {m for m in inst.layout.devices if inst.caps.get(m) == "j"}
+        try:
+            key = video.render_key(inst.video_src, inst.layout, inst.fit, flip)
+        except OSError:
+            return
+        inst.video_want = key
+        if inst.video_ready == key or (inst.job and inst.job.key == key):
+            return
+        if inst.job:
+            inst.job.cancel()
+            inst.job = None
+        out = os.path.join(self._media(inst.id), "r-" + key)
+        meta = video.load_meta(out)
+        if meta:
+            return self._ready(inst, key, meta)
+        inst.video_error = None
+        job = video.RenderJob(inst.video_src, inst.video_info, inst.layout, inst.fit, flip, out,
+                              lambda j, meta: self._job_done(inst, j, meta))
+        job.key = key  # set before the job can finish: _job_done waits for self.cv, which we hold
+        inst.job = job
+
+    def _job_done(self, inst, job, meta):
+        with self.cv:
+            if inst.job is not job:
+                return
+            inst.job = None
+            if meta is None:
+                inst.video_error = job.error
+            elif self.instances.get(inst.id) is inst and job.key == inst.video_want:
+                self._ready(inst, job.key, meta)
+            self.cv.notify_all()
+
+    def _ready(self, inst, key, meta):
+        inst.video_ready, inst.video_meta = key, meta
+        inst.play_start = time.time() + 2.5  # time for every device to load its clip
+        inst.play_ver += 1
+        media = self._media(inst.id)
+        for f in os.listdir(media):
+            if f.startswith("r-") and f != "r-" + key:
+                shutil.rmtree(os.path.join(media, f), ignore_errors=True)
+        self._update_host_audio()
+        self.cv.notify_all()
+
+    def _clear_video(self, inst):
+        if inst.job:
+            inst.job.cancel()
+            inst.job = None
+        inst.video_src = inst.video_info = inst.video_want = inst.video_ready = inst.video_meta = None
+        inst.video_error = None
+        shutil.rmtree(self._media(inst.id), ignore_errors=True)
+        self._update_host_audio()
+
+    def _update_host_audio(self):
+        for inst in self.instances.values():
+            if inst.audio_host and self._video_on(inst) and inst.video_meta.get("audio"):
+                path = os.path.join(self._media(inst.id), "r-" + inst.video_ready, "audio.m4a")
+                return self.host_audio.play(path, inst.play_start, inst.video_meta["dur"])
+        self.host_audio.stop()
+
+    def _video_for(self, inst, d):
+        m, meta, rk = self._marker(d), inst.video_meta, inst.video_ready
+        base = "/media/%s/%s" % (d.id, rk)
+        v = {"mp4": base + ".mp4", "dur": meta["dur"], "start": int(inst.play_start * 1000)}
+        if os.path.isdir(os.path.join(self._media(inst.id), "r-" + rk, "j%d" % m)):
+            v.update(jpg=base + "/", jfps=meta["jfps"], jn=meta["jn"])
+        if meta.get("audio"):
+            v.update(audio=base + ".m4a", sound=d.id in inst.audio_devs)
+        return v
+
+    def _load_video(self, inst):
+        """After loading an instance: check its video again and pick up any finished render."""
+        if not inst.video_src:
+            return
+        try:
+            inst.video_info = video.probe(inst.video_src)
+        except ValueError as e:
+            sys.stderr.write("dropping video of %s: %s\n" % (inst.name, e))
+            inst.video_src = None
+            return
+        self._kick(inst)
 
     def _calibrated(self, inst, d):
         m = inst.members.get(d.id)
@@ -122,6 +236,8 @@ class Host:
     def frame_key(self, d):
         inst = self.instances[d.inst]
         if inst.mode == "show" and self._calibrated(inst, d):
+            if self._video_on(inst):
+                return "v%s-%s-%d" % (inst.id, inst.video_ready, inst.play_ver)
             return "s%s-%d" % (inst.id, inst.show_ver)
         return "m%s-%d-%dx%d@%g" % (inst.id, self._marker(d), d.w, d.h, d.dpr)
 
@@ -149,7 +265,7 @@ class Host:
     def _save_session(self):
         try:
             for inst in self.instances.values():
-                _atomic_write(os.path.join(self.session_dir, inst.id + ".zip"), inst.to_zip())
+                _atomic_write(os.path.join(self.session_dir, inst.id + ".zip"), inst.to_zip(embed_video=False))
             for f in os.listdir(self.session_dir):
                 if f.endswith(".zip") and f[:-4] not in self.instances:
                     os.remove(os.path.join(self.session_dir, f))
@@ -167,8 +283,9 @@ class Host:
             if not ID_RE.match(str(inst_id)):
                 continue
             try:
-                with open(os.path.join(self.session_dir, inst_id + ".zip"), "rb") as f:
-                    self.instances[inst_id] = load_zip(f.read(), inst_id)
+                inst = load_zip(os.path.join(self.session_dir, inst_id + ".zip"), inst_id, self._media(inst_id))
+                self.instances[inst_id] = inst
+                self._load_video(inst)
             except (OSError, ValueError) as e:
                 sys.stderr.write("skipping saved instance %s: %s\n" % (inst_id, e))
         if meta.get("default") in self.instances:
@@ -180,7 +297,7 @@ class Host:
 
     # ---- device API ----
 
-    def hello(self, dev_id, w, h, dpr, ua):
+    def hello(self, dev_id, w, h, dpr, ua, cap="v"):
         with self.cv:
             d = self.devices.get(dev_id) if dev_id else None
             if d is None:
@@ -195,9 +312,16 @@ class Host:
                 # a restored instance may already know this device; otherwise use the default
                 inst = next((i for i in self.instances.values() if d.id in i.members), None) \
                     or self.instances[self.default]
-            if self._join(d, inst, inst.members.get(d.id)):
+            d.cap = "j" if cap == "j" else "v"
+            changed = self._join(d, inst, inst.members.get(d.id))
+            m = self._marker(d)
+            if inst.caps.get(m) != d.cap:
+                inst.caps[m] = d.cap
+                self._changed(inst, save=False)
+                changed = True
+            if changed:
                 self._save_session()
-            return d, self._marker(d)
+            return d, m
 
     def poll(self, dev_id, key, alive=lambda: True):
         """Long-poll for a new frame. Returns None if the client hung up while waiting."""
@@ -219,8 +343,11 @@ class Host:
                     k = self.frame_key(d)
                     left = deadline - time.time()
                     if k != key or left <= 0:
-                        ext = "jpg" if k.startswith("s") else "png"
-                        return {"k": k, "url": "/frame/%s/%s.%s" % (d.id, k, ext), "n": self._marker(d) + 1}
+                        ext = "png" if k.startswith("m") else "jpg"
+                        r = {"k": k, "url": "/frame/%s/%s.%s" % (d.id, k, ext), "n": self._marker(d) + 1}
+                        if k.startswith("v"):
+                            r["video"] = self._video_for(self.instances[d.inst], d)
+                        return r
                     self.cv.wait(min(left, 1.0))
                     if not alive():
                         d.gone, d.last_seen = True, 0.0
@@ -247,7 +374,7 @@ class Host:
             hit = inst.frames.get((dev_id, k))
             if hit:
                 return hit
-            if k.startswith("s"):
+            if not k.startswith("m"):  # a still, or a video's first frame
                 if not inst.prepared or inst.prepared[0] != inst.show_ver:
                     src = inst.content if inst.content is not None else render.test_pattern(inst.layout.canvas)
                     s, A = render.prepare_source(src, inst.layout, inst.fit)
@@ -291,6 +418,7 @@ class Host:
         jpg = render.encode_jpeg(img, quality=92)
         with self.cv:
             inst = self._inst(inst_id)
+            self._clear_video(inst)
             inst.content, inst.content_jpg = img, jpg
             inst.mode = "show"
             self._changed(inst)
@@ -303,9 +431,64 @@ class Host:
             if fit in ("cover", "contain"):
                 inst.fit = fit
             if test_pattern:
+                self._clear_video(inst)
                 inst.content = inst.content_jpg = None
                 inst.mode = "show"
             self._changed(inst)
+
+    def set_video(self, inst_id, path):
+        """path: an uploaded file, which this takes over (moved, or deleted on failure)."""
+        try:
+            info = video.probe(path)
+            poster = video.first_frame(path, info)
+            with self.cv:
+                inst = self._inst(inst_id)
+                self._clear_video(inst)
+                media = self._media(inst.id)
+                os.makedirs(media, exist_ok=True)
+                src = os.path.join(media, "source." + info["ext"])
+                os.replace(path, src)
+                inst.video_src, inst.video_info = src, info
+                inst.content, inst.content_jpg = poster, render.encode_jpeg(poster, quality=90)
+                inst.mode = "show"
+                self._changed(inst)
+                return {"dur": round(info["dur"], 2), "audio": info["audio"], "calibrated": inst.layout is not None}
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def restart_video(self, inst_id):
+        with self.cv:
+            inst = self._inst(inst_id)
+            if self._video_on(inst):
+                inst.play_start = time.time() + 1.5
+                inst.play_ver += 1
+                self._update_host_audio()
+                self.cv.notify_all()
+
+    def set_sound(self, inst_id, host, devs):
+        with self.cv:
+            inst = self._inst(inst_id)
+            inst.audio_host = bool(host)
+            inst.audio_devs = {x for x in devs if x in inst.members}
+            inst.play_ver += 1
+            self._update_host_audio()
+            self.cv.notify_all()
+            self._save_session()
+
+    def media_path(self, dev_id, rk, what):
+        """File behind a /media/ URL, or None. what: "mp4", "m4a" or a flipbook frame number."""
+        with self.cv:
+            d = self.devices.get(dev_id)
+            inst = self.instances.get(d.inst) if d else None
+            if inst is None or rk != inst.video_ready:
+                return None
+            base = os.path.join(self._media(inst.id), "r-" + rk)
+            if what == "mp4":
+                return os.path.join(base, "%d.mp4" % self._marker(d))
+            if what == "m4a":
+                return os.path.join(base, "audio.m4a")
+            return os.path.join(base, "j%d" % self._marker(d), "%d.jpg" % int(what))
 
     def preview(self, inst_id):
         with self.cv:
@@ -332,6 +515,18 @@ class Host:
             if d is not None:
                 d.inst = None
             self._save_session()
+
+    def forget_all(self, inst_id):
+        """Forget every device in an instance; they rejoin with new numbers when they reconnect."""
+        with self.cv:
+            inst = self._inst(inst_id)
+            for dev_id in list(inst.members):
+                d = self.devices.pop(dev_id, None)
+                if d is not None:
+                    d.inst = None
+            inst.members.clear()
+            inst.audio_devs.clear()
+            self._changed(inst)
 
     def move(self, dev_id, inst_id):
         with self.cv:
@@ -370,6 +565,7 @@ class Host:
             inst = self._inst(inst_id)
             if len(self.instances) == 1:
                 raise ValueError("can't close the only instance; make a new one first")
+            self._clear_video(inst)
             del self.instances[inst_id]
             if self.default == inst_id:
                 self.default = next(iter(self.instances))
@@ -381,13 +577,24 @@ class Host:
             return self.default
 
     def export(self, inst_id):
+        """Write the instance (with its video) to a temp file. Returns (name, path); caller deletes."""
         with self.cv:
             inst = self._inst(inst_id)
-            return slug(inst.name), inst.to_zip()
+            fd, path = tempfile.mkstemp(suffix=".zip", dir=self.tmp_dir)
+            with os.fdopen(fd, "wb") as f:
+                inst.write_zip(f)
+            return slug(inst.name), path
 
     def open_zip(self, data):
-        """Open a saved instance alongside the others; its known devices move into it."""
-        inst = load_zip(data, secrets.token_hex(4))
+        """Open a saved instance (bytes or a file path) alongside the others; its devices move into it."""
+        inst_id = secrets.token_hex(4)
+        try:
+            inst = load_zip(data, inst_id, self._media(inst_id))
+            if inst.video_src:
+                inst.video_info = video.probe(inst.video_src)
+        except Exception:
+            shutil.rmtree(self._media(inst_id), ignore_errors=True)
+            raise
         with self.cv:
             self.instances[inst.id] = inst
             for dev_id in list(inst.members):
@@ -413,13 +620,12 @@ class Host:
         return out
 
     def save_to_library(self, inst_id):
-        name, data = self.export(inst_id)
-        _atomic_write(self._lib_path(name), data)
+        name, tmp = self.export(inst_id)
+        os.replace(tmp, self._lib_path(name))
         return name
 
     def open_from_library(self, name):
-        with open(self._lib_path(name), "rb") as f:
-            return self.open_zip(f.read())
+        return self.open_zip(self._lib_path(name))
 
     def delete_from_library(self, name):
         os.remove(self._lib_path(name))
@@ -442,7 +648,8 @@ class Host:
                 g = d.geom() if d is not None and d.w else inst.geoms.get(m, (0, 0, 1))
                 return {"id": dev_id, "n": m + 1, "w": g[0], "h": g[1], "dpr": g[2],
                         "ua": d.ua if d else "", "online": d is not None and self._online(d, now),
-                        "calibrated": cal, "rms_px": round(inst.layout.rms[m], 2) if cal else None}
+                        "calibrated": cal, "rms_px": round(inst.layout.rms[m], 2) if cal else None,
+                        "plays": inst.caps.get(m)}
 
             return {
                 "instances": [{"id": i.id, "name": i.name, "default": i.id == self.default,
@@ -452,8 +659,15 @@ class Host:
                               for i in self.instances.values()],
                 "id": inst.id, "name": inst.name,
                 "mode": inst.mode, "fit": inst.fit, "quarter_turns": inst.quarter_turns,
-                "content": "test pattern" if inst.content is None else "%dx%d image" % inst.content.shape[1::-1],
+                "content": ("video" if inst.video_src else "test pattern" if inst.content is None
+                            else "%dx%d image" % inst.content.shape[1::-1]),
                 "has_layout": inst.layout is not None, "has_debug": inst.debug_jpg is not None,
+                "video": None if not inst.video_src else {
+                    "dur": round(inst.video_info["dur"], 1), "audio": inst.video_info["audio"],
+                    "ready": self._video_on(inst), "error": inst.video_error,
+                    "progress": round(inst.job.progress, 3) if inst.job else None,
+                    "waiting": inst.layout is None},
+                "sound": {"host": inst.audio_host, "devices": sorted(inst.audio_devs)},
                 "show_ver": inst.show_ver,
                 "devices": [dev(x, m) for x, m in sorted(inst.members.items(), key=lambda kv: kv[1])],
             }
@@ -506,34 +720,51 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, f.read(), ctype, **kw)
 
     def video(self, name):
-        """Serve a small video with byte-range support; Safari refuses video without it."""
-        with open(os.path.join(WEB, name), "rb") as f:
-            data = f.read()
-        n = len(data)
-        m = re.match(r"bytes=(\d*)-(\d*)$", self.headers.get("Range", "").strip())
-        if m and (m.group(1) or m.group(2)):
-            if m.group(1):
-                a = int(m.group(1))
-                b = min(int(m.group(2)), n - 1) if m.group(2) else n - 1
-            else:  # suffix range: last N bytes
-                a, b = max(0, n - int(m.group(2))), n - 1
-            if a > b or a >= n:
-                self.send_response(416)
-                self.send_header("Content-Range", "bytes */%d" % n)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            self.send_response(206)
-            self.send_header("Content-Range", "bytes %d-%d/%d" % (a, b, n))
-            data = data[a:b + 1]
-        else:
-            self.send_response(200)
-        self.send_header("Content-Type", "video/mp4")
-        self.send_header("Accept-Ranges", "bytes")
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "max-age=86400")
-        self.end_headers()
-        self.wfile.write(data)
+        return self.serve_file(os.path.join(WEB, name), "video/mp4")
+
+    def serve_file(self, path, ctype, cache=True):
+        """Serve a file from disk, with byte ranges (Safari refuses video without them)."""
+        try:
+            f = open(path, "rb")
+        except OSError:
+            return self.send(404, "not found", "text/plain")
+        with f:
+            n = os.fstat(f.fileno()).st_size
+            a, b = 0, n - 1
+            m = re.match(r"bytes=(\d*)-(\d*)$", self.headers.get("Range", "").strip())
+            if m and (m.group(1) or m.group(2)):
+                if m.group(1):
+                    a = int(m.group(1))
+                    b = min(int(m.group(2)), n - 1) if m.group(2) else n - 1
+                else:  # suffix range: last N bytes
+                    a, b = max(0, n - int(m.group(2))), n - 1
+                if a > b or a >= n:
+                    self.send_response(416)
+                    self.send_header("Content-Range", "bytes */%d" % n)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(206)
+                self.send_header("Content-Range", "bytes %d-%d/%d" % (a, b, n))
+            else:
+                self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(b - a + 1))
+            self.send_header("Cache-Control", "max-age=86400" if cache else "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            f.seek(a)
+            left = b - a + 1
+            try:
+                while left > 0:
+                    chunk = f.read(min(left, 1 << 18))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
 
     def repo(self, rel):
         """Cydia/APT repo built by tools/make_repo.py (add http://<host>:8080/repo/ in Cydia)."""
@@ -575,14 +806,24 @@ class Handler(BaseHTTPRequestHandler):
                 return self.static("fonts/" + p[7:], FONTS[p[7:]], cache=True)
             if p == "/api/hello":
                 d, m = HOST.hello(q.get("id", ""), int(float(q["w"])), int(float(q["h"])),
-                                  float(q.get("dpr", 1) or 1), self.headers.get("User-Agent", ""))
-                return self.send(200, {"id": d.id, "n": m + 1})
+                                  float(q.get("dpr", 1) or 1), self.headers.get("User-Agent", ""), q.get("cap", "v"))
+                return self.send(200, {"id": d.id, "n": m + 1, "cv": client_version()})
             if p == "/api/poll":
                 r = HOST.poll(q.get("id", ""), q.get("k", ""), self.alive)
                 if r is None:
                     self.close_connection = True
                     return
                 return self.send(200, r)
+            if p == "/api/time":
+                return self.send(200, {"t": int(time.time() * 1000)})
+            mm = MEDIA_RE.match(p)
+            if mm:
+                what = "mp4" if mm.group(3) == ".mp4" else "m4a" if mm.group(3) == ".m4a" else mm.group(4)
+                path = HOST.media_path(mm.group(1), mm.group(2), what)
+                if path is None:
+                    return self.send(404, "not found", "text/plain")
+                ctype = {"mp4": "video/mp4", "m4a": "audio/mp4"}.get(what, "image/jpeg")
+                return self.serve_file(path, ctype)
             if p == "/api/bye":
                 HOST.bye(q.get("id", ""))
                 return self.send(200, {"ok": True})
@@ -591,14 +832,20 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/library":
                 return self.send(200, HOST.library())
             if p == "/api/instance/download":
-                name, data = HOST.export(q.get("inst", ""))
-                self.send_response(200)
-                self.send_header("Content-Type", "application/zip")
-                self.send_header("Content-Disposition", 'attachment; filename="%s.ibb.zip"' % name)
-                self.send_header("Content-Length", str(len(data)))
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                self.wfile.write(data)
+                name, path = HOST.export(q.get("inst", ""))
+                try:
+                    with open(path, "rb") as f:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/zip")
+                        self.send_header("Content-Disposition", 'attachment; filename="%s.ibb.zip"' % name)
+                        self.send_header("Content-Length", str(os.fstat(f.fileno()).st_size))
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
+                        shutil.copyfileobj(f, self.wfile, 1 << 20)
+                except (BrokenPipeError, ConnectionResetError):
+                    self.close_connection = True
+                finally:
+                    os.remove(path)
                 return
             m = re.match(r"^/frame/([0-9a-f]{8})/", p)
             if m:
@@ -626,16 +873,25 @@ class Handler(BaseHTTPRequestHandler):
             n = int(self.headers.get("Content-Length", 0))
         except ValueError:
             return self.send(400, {"error": "bad Content-Length"})
+        inst = q.get("inst", "")
+        if u.path in ("/api/video", "/api/instance/upload"):
+            return self.post_file(u.path, inst, n)
         if n > MAX_BODY:
             self.close_connection = True
             return self.send(413, {"error": "upload too large (max %d MB)" % (MAX_BODY >> 20)})
         body = self.rfile.read(n) if n > 0 else b""
-        inst = q.get("inst", "")
         try:
             if u.path == "/api/photo":
                 return self.send(200, HOST.calibrate(inst, decode_image(body)))
             if u.path == "/api/content":
                 HOST.set_content(inst, decode_image(body))
+                return self.send(200, {"ok": True})
+            if u.path == "/api/video/restart":
+                HOST.restart_video(inst)
+                return self.send(200, {"ok": True})
+            if u.path == "/api/sound":
+                devs = [x for x in q.get("devices", "").split(",") if ID_RE.match(x)]
+                HOST.set_sound(inst, q.get("host") == "1", devs)
                 return self.send(200, {"ok": True})
             if u.path == "/api/set":
                 HOST.set(inst, q.get("mode"), q.get("fit"), q.get("test") == "1")
@@ -645,6 +901,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, {"ok": True})
             if u.path == "/api/forget":
                 HOST.forget(q.get("id", ""))
+                return self.send(200, {"ok": True})
+            if u.path == "/api/forget_all":
+                HOST.forget_all(inst)
                 return self.send(200, {"ok": True})
             if u.path == "/api/move":
                 HOST.move(q.get("id", ""), inst)
@@ -659,8 +918,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, {"ok": True})
             if u.path == "/api/instance/close":
                 return self.send(200, {"id": HOST.close(inst)})
-            if u.path == "/api/instance/upload":
-                return self.send(200, {"id": HOST.open_zip(body)})
             if u.path == "/api/library/save":
                 return self.send(200, {"name": HOST.save_to_library(inst)})
             if u.path == "/api/library/open":
@@ -671,6 +928,31 @@ class Handler(BaseHTTPRequestHandler):
             self.send(404, "not found", "text/plain")
         except Exception as e:  # report decode/solve failures to the admin page
             self.send(400, {"error": "%s: %s" % (type(e).__name__, e)})
+
+
+    def post_file(self, path, inst, n):
+        """Large uploads (videos, instance zips) go to a temp file instead of memory."""
+        if n <= 0 or n > MAX_FILE_UPLOAD:
+            self.close_connection = True
+            return self.send(413, {"error": "upload too large (max %d GB)" % (MAX_FILE_UPLOAD >> 30)})
+        fd, tmp = tempfile.mkstemp(dir=HOST.tmp_dir)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                left = n
+                while left > 0:
+                    chunk = self.rfile.read(min(left, 1 << 20))
+                    if not chunk:
+                        raise ValueError("upload interrupted")
+                    f.write(chunk)
+                    left -= len(chunk)
+            if path == "/api/video":
+                return self.send(200, HOST.set_video(inst, tmp))
+            return self.send(200, {"id": HOST.open_zip(tmp)})
+        except Exception as e:
+            self.send(400, {"error": "%s: %s" % (type(e).__name__, e)})
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
 
 
 def lan_ip():

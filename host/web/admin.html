@@ -13,95 +13,128 @@
 <header>
   <h1>iBillboard</h1>
   <p class="lead">Devices open <b id="url"></b></p>
+  <div class="tabs" id="tabs"></div>
 </header>
 
-<div class="panel" data-fold="help" data-open="0">
-  <h2><button class="fold">How it works</button></h2>
-  <div class="body">
-    <ol class="steps">
-      <li>On every display device open the address above (or the iBillboard app). Add it to the Home Screen for fullscreen, and tap each screen once so it stays awake.</li>
-      <li>Lay the devices out. Each shows a marker.</li>
-      <li>Take one photo of all of them (whole screens visible, avoid glare), then upload it under Calibrate.</li>
-    </ol>
-  </div>
-</div>
+<div class="layout">
+  <nav class="side" id="nav">
+    <button data-sec="wall">Wall</button>
+    <button data-sec="sound">Sound <span class="badge" id="nb-sound"></span></button>
+    <button data-sec="devices">Devices <span class="badge" id="nb-devices"></span></button>
+    <button data-sec="instances">Instances &amp; saving</button>
+    <button data-sec="calib">Last calibration</button>
+    <button data-sec="help">Help</button>
+  </nav>
 
-<div class="tabs" id="tabs"></div>
+  <main class="main">
+    <div id="msg"></div>
 
-<div class="cols">
-  <div class="col">
-    <div class="panel" data-fold="calibrate" data-open="1">
-      <h2><button class="fold">Calibrate</button></h2>
-      <div class="body">
-        <div class="row">
-          <label class="btn">Take / upload calibration photo<input type="file" id="f-photo" accept="image/*" capture="environment"></label>
-          <button class="btn alt" id="b-markers">Show markers</button>
-          <button class="btn alt" id="b-rotate">Rotate 90&deg;</button>
+    <section class="sec" id="sec-wall">
+      <div class="cols">
+        <div class="col">
+          <div class="panel">
+            <h2>Calibrate</h2>
+            <div class="row">
+              <label class="btn">Take / upload calibration photo<input type="file" id="f-photo" accept="image/*" capture="environment"></label>
+              <button class="btn alt" id="b-markers">Show markers</button>
+              <button class="btn alt" id="b-rotate">Rotate 90&deg;</button>
+            </div>
+          </div>
         </div>
-        <div id="msg"></div>
-      </div>
-    </div>
-  </div>
-  <div class="col">
-    <div class="panel" data-fold="content" data-open="1">
-      <h2><button class="fold">Content</button></h2>
-      <div class="body">
-        <div class="row">
-          <label class="btn">Show a picture<input type="file" id="f-content" accept="image/*"></label>
-          <button class="btn alt" id="b-test">Test pattern</button>
-          <span class="seg"><button class="btn alt" id="b-fill">Fill</button><button class="btn alt" id="b-fit">Fit</button></span>
+        <div class="col">
+          <div class="panel">
+            <h2>Content</h2>
+            <div class="row">
+              <label class="btn">Show a picture or video<input type="file" id="f-content" accept="image/*,video/*"></label>
+              <button class="btn alt" id="b-test">Test pattern</button>
+              <span class="seg"><button class="btn alt" id="b-fill">Fill</button><button class="btn alt" id="b-fit">Fit</button></span>
+              <button class="btn alt hide" id="b-restart">Restart video</button>
+            </div>
+            <div class="bar hide" id="vbar"><div id="vfill"></div></div>
+            <p class="note" id="summary"></p>
+          </div>
         </div>
-        <p class="note" id="summary"></p>
       </div>
-    </div>
-  </div>
-</div>
+    </section>
 
-<div class="panel" data-fold="devices" data-open="1">
-  <h2><button class="fold">Devices <span class="count" id="devcount"></span></button></h2>
-  <div class="body">
-    <div class="scroll">
-      <table class="devs">
-        <thead><tr><th>#</th><th>Status</th><th>Device</th><th>Error</th><th>Instance</th><th></th></tr></thead>
-        <tbody id="devs"></tbody>
-      </table>
-    </div>
-  </div>
-</div>
-
-<div class="cols">
-  <div class="col">
-    <div class="panel" data-fold="instances" data-open="0">
-      <h2><button class="fold">Instances</button></h2>
-      <div class="body">
-        <div class="row">
-          <button class="btn" id="b-new">New instance</button>
-          <button class="btn alt" id="b-rename">Rename</button>
-          <button class="btn alt" id="b-default">Make default</button>
-          <button class="btn danger" id="b-close">Close</button>
+    <section class="sec" id="sec-sound">
+      <div class="panel">
+        <h2>Sound</h2>
+        <p class="note hide" id="s-none-note">The current content has no sound. Show a video with sound to choose where it plays.</p>
+        <div id="s-body">
+          <div class="group">
+            <div class="glabel">Host</div>
+            <label class="check"><input type="checkbox" id="s-host"> This computer's speakers</label>
+          </div>
+          <div class="group">
+            <div class="glabel">Devices <button class="btn alt small" id="s-all">all</button> <button class="btn alt small" id="s-clear">none</button></div>
+            <div id="s-devs"></div>
+          </div>
+          <p class="note">A device needs one tap before it can play sound (the iBillboard app doesn't). Several devices at once can sound slightly echoey.</p>
         </div>
-        <p class="note">New devices join the &#9733; instance.</p>
       </div>
-    </div>
-  </div>
-  <div class="col">
-    <div class="panel" data-fold="save" data-open="0">
-      <h2><button class="fold">Save</button></h2>
-      <div class="body">
-        <div class="row">
-          <button class="btn alt" id="b-save">Save on this host</button>
-          <button class="btn alt" id="b-download">Download .zip</button>
-          <label class="btn alt">Open .zip<input type="file" id="f-zip" accept=".zip,application/zip"></label>
-        </div>
-        <table class="list"><tbody id="lib"></tbody></table>
-      </div>
-    </div>
-  </div>
-</div>
+    </section>
 
-<div class="panel" data-fold="last" data-open="0">
-  <h2><button class="fold">Last calibration</button></h2>
-  <div class="body" id="imgs"></div>
+    <section class="sec" id="sec-devices">
+      <div class="panel">
+        <h2>Devices <span class="count" id="devcount"></span></h2>
+        <div class="scroll">
+          <table class="devs">
+            <thead><tr><th>#</th><th>Status</th><th>Device</th><th>Error</th><th>Instance</th><th></th></tr></thead>
+            <tbody id="devs"></tbody>
+          </table>
+        </div>
+        <div class="row foot"><button class="btn danger" id="b-forget-all">Forget all</button></div>
+      </div>
+    </section>
+
+    <section class="sec" id="sec-instances">
+      <div class="cols">
+        <div class="col">
+          <div class="panel">
+            <h2>Instances</h2>
+            <div class="row">
+              <button class="btn" id="b-new">New instance</button>
+              <button class="btn alt" id="b-rename">Rename</button>
+              <button class="btn alt" id="b-default">Make default</button>
+              <button class="btn danger" id="b-close">Close</button>
+            </div>
+            <p class="note">New devices join the &#9733; instance.</p>
+          </div>
+        </div>
+        <div class="col">
+          <div class="panel">
+            <h2>Save</h2>
+            <div class="row">
+              <button class="btn alt" id="b-save">Save on this host</button>
+              <button class="btn alt" id="b-download">Download .zip</button>
+              <label class="btn alt">Open .zip<input type="file" id="f-zip" accept=".zip,application/zip"></label>
+            </div>
+            <table class="list"><tbody id="lib"></tbody></table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="sec" id="sec-calib">
+      <div class="panel">
+        <h2>Last calibration</h2>
+        <div id="imgs"></div>
+      </div>
+    </section>
+
+    <section class="sec" id="sec-help">
+      <div class="panel">
+        <h2>How it works</h2>
+        <ol class="steps">
+          <li>On every display device open the address above (or the iBillboard app). Add it to the Home Screen for fullscreen, and tap each screen once so it stays awake.</li>
+          <li>Lay the devices out. Each shows a marker.</li>
+          <li>Take one photo of all of them (whole screens visible, avoid glare), then upload it under Wall.</li>
+          <li>Show a picture or a video. Videos are cut into one clip per screen first; that takes a moment.</li>
+        </ol>
+      </div>
+    </section>
+  </main>
 </div>
 
 </div>
