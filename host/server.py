@@ -30,6 +30,7 @@ import calib  # noqa: E402
 import render  # noqa: E402
 
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "repo")
 POLL_TIMEOUT = 20.0
 OFFLINE_AFTER = 45.0
 ID_RE = re.compile(r"^[0-9a-f]{8}$")
@@ -272,6 +273,21 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def repo(self, rel):
+        """Cydia/APT repo built by tools/make_repo.py (add http://<host>:8080/repo/ in Cydia)."""
+        base = os.path.realpath(REPO)
+        path = os.path.realpath(os.path.join(base, rel))
+        if path != base and not path.startswith(base + os.sep):
+            return self.send(404, "not found", "text/plain")
+        if os.path.isdir(path):
+            return self.send(200, "iBillboard Cydia repo. Add this URL as a source in Cydia.\n", "text/plain")
+        if not os.path.isfile(path):
+            return self.send(404, "not found", "text/plain")
+        ctype = {".deb": "application/vnd.debian.binary-package", ".gz": "application/gzip",
+                 ".bz2": "application/x-bzip2"}.get(os.path.splitext(path)[1], "text/plain")
+        with open(path, "rb") as f:
+            self.send(200, f.read(), ctype)
+
     def do_GET(self):
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
@@ -281,6 +297,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.static("client.html", "text/html; charset=utf-8")
             if p == "/wake.mp4":
                 return self.video("wake.mp4")
+            if p == "/repo" or p.startswith("/repo/"):
+                return self.repo(p[len("/repo"):].lstrip("/"))
             if p == "/client.js":
                 return self.static("client.js", "application/javascript")
             if p == "/admin":

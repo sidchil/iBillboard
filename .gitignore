@@ -3,3 +3,6 @@ __pycache__/
 test_out/
 *.pyc
 .DS_Store
+host/repo/
+clients/legacy-ios/.theos/
+clients/legacy-ios/packages/
