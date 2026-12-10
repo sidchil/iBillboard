@@ -1,6 +1,6 @@
 Package: net.s1dc.ibillboard
 Name: iBillboard
-Version: 0.1.6
+Version: 0.1.7
 Architecture: iphoneos-arm
 Description: iBillboard display client.
 Maintainer: sidchil
