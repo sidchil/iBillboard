@@ -1,0 +1,9 @@
+Package: org.ibillboard.client
+Name: iBillboard
+Version: 0.1.0
+Architecture: iphoneos-arm
+Description: iBillboard display client (keeps the screen on, finds the host automatically).
+Maintainer: iBillboard
+Author: iBillboard
+Section: Utilities
+Depends: firmware (>= 4.0)
