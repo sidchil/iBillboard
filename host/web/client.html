@@ -11,12 +11,14 @@
 <style>
 html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #000; }
 #f { position: absolute; left: 0; top: 0; display: block; border: 0; }
-#s { position: absolute; left: 6px; top: 24px; color: #9a9a9a; font: 13px Helvetica, Arial, sans-serif; background: rgba(0,0,0,0.6); padding: 4px 6px; }
+#s, #w { position: absolute; left: 6px; top: 24px; color: #9a9a9a; font: 13px Helvetica, Arial, sans-serif; background: rgba(0,0,0,0.6); padding: 4px 6px; }
+#w { top: auto; bottom: 30px; color: #ddd; display: none; }
 </style>
 </head>
 <body>
 <img id="f" alt="">
 <div id="s">iBillboard: connecting&hellip;</div>
+<div id="w">Tap once to keep the screen awake</div>
 <script src="/client.js"></script>
 </body>
 </html>

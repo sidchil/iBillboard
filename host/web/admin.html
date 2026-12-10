@@ -12,72 +12,97 @@
 
 <header>
   <h1>iBillboard</h1>
-  <div class="rule"></div>
-  <ol class="steps">
-    <li>On every display device open <b id="url"></b> (or the iBillboard app). Set Auto-Lock to Never and brightness to max.</li>
-    <li>Lay the devices out. Each shows a marker.</li>
-    <li>Take one photo of all of them (whole screens visible, avoid glare), then upload it here.</li>
-  </ol>
+  <p class="lead">Devices open <b id="url"></b></p>
 </header>
 
-<section class="panel">
-  <h2>Instances</h2>
-  <div class="tabs" id="tabs"></div>
-  <div class="row">
-    <button class="btn" id="b-new">New instance</button>
-    <button class="btn alt" id="b-rename">Rename</button>
-    <button class="btn alt" id="b-default">Make default</button>
-    <button class="btn danger" id="b-close">Close</button>
+<div class="panel" data-fold="help" data-open="0">
+  <h2><button class="fold">How it works</button></h2>
+  <div class="body">
+    <ol class="steps">
+      <li>On every display device open the address above (or the iBillboard app). Add it to the Home Screen for fullscreen, and tap each screen once so it stays awake.</li>
+      <li>Lay the devices out. Each shows a marker.</li>
+      <li>Take one photo of all of them (whole screens visible, avoid glare), then upload it under Calibrate.</li>
+    </ol>
   </div>
-  <p class="note">&#9733; = the default instance: new devices join it. Close an instance to forget it (save it first to keep it).</p>
-</section>
+</div>
 
-<section class="panel">
-  <h2>Save</h2>
-  <div class="row">
-    <button class="btn alt" id="b-save">Save on this host</button>
-    <button class="btn alt" id="b-download">Download .zip</button>
-    <label class="btn alt">Open .zip<input type="file" id="f-zip" accept=".zip,application/zip"></label>
+<div class="tabs" id="tabs"></div>
+
+<div class="cols">
+  <div class="col">
+    <div class="panel" data-fold="calibrate" data-open="1">
+      <h2><button class="fold">Calibrate</button></h2>
+      <div class="body">
+        <div class="row">
+          <label class="btn">Take / upload calibration photo<input type="file" id="f-photo" accept="image/*" capture="environment"></label>
+          <button class="btn alt" id="b-markers">Show markers</button>
+          <button class="btn alt" id="b-rotate">Rotate 90&deg;</button>
+        </div>
+        <div id="msg"></div>
+      </div>
+    </div>
   </div>
-  <table class="list"><tbody id="lib"></tbody></table>
-</section>
-
-<section class="panel">
-  <h2>Calibrate</h2>
-  <div class="row">
-    <label class="btn">Take / upload calibration photo<input type="file" id="f-photo" accept="image/*" capture="environment"></label>
-    <button class="btn alt" id="b-markers">Show markers</button>
-    <button class="btn alt" id="b-rotate">Rotate 90&deg;</button>
+  <div class="col">
+    <div class="panel" data-fold="content" data-open="1">
+      <h2><button class="fold">Content</button></h2>
+      <div class="body">
+        <div class="row">
+          <label class="btn">Show a picture<input type="file" id="f-content" accept="image/*"></label>
+          <button class="btn alt" id="b-test">Test pattern</button>
+          <span class="seg"><button class="btn alt" id="b-fill">Fill</button><button class="btn alt" id="b-fit">Fit</button></span>
+        </div>
+        <p class="note" id="summary"></p>
+      </div>
+    </div>
   </div>
-  <div id="msg" role="status" aria-live="polite"></div>
-</section>
+</div>
 
-<section class="panel">
-  <h2>Content</h2>
-  <div class="row">
-    <label class="btn">Show a picture<input type="file" id="f-content" accept="image/*"></label>
-    <button class="btn alt" id="b-test">Test pattern</button>
-    <span class="seg" role="group" aria-label="Fit">
-      <button class="btn alt" id="b-fill">Fill</button><button class="btn alt" id="b-fit">Fit</button>
-    </span>
+<div class="panel" data-fold="devices" data-open="1">
+  <h2><button class="fold">Devices <span class="count" id="devcount"></span></button></h2>
+  <div class="body">
+    <div class="scroll">
+      <table class="devs">
+        <thead><tr><th>#</th><th>Status</th><th>Device</th><th>Error</th><th>Instance</th><th></th></tr></thead>
+        <tbody id="devs"></tbody>
+      </table>
+    </div>
   </div>
-  <p class="note" id="summary"></p>
-</section>
+</div>
 
-<section class="panel">
-  <h2>Devices</h2>
-  <div class="scroll">
-    <table class="devs">
-      <thead><tr><th>#</th><th>Viewport</th><th>Status</th><th>Error</th><th>Browser</th><th>Instance</th><th></th></tr></thead>
-      <tbody id="devs"></tbody>
-    </table>
+<div class="cols">
+  <div class="col">
+    <div class="panel" data-fold="instances" data-open="0">
+      <h2><button class="fold">Instances</button></h2>
+      <div class="body">
+        <div class="row">
+          <button class="btn" id="b-new">New instance</button>
+          <button class="btn alt" id="b-rename">Rename</button>
+          <button class="btn alt" id="b-default">Make default</button>
+          <button class="btn danger" id="b-close">Close</button>
+        </div>
+        <p class="note">New devices join the &#9733; instance.</p>
+      </div>
+    </div>
   </div>
-</section>
+  <div class="col">
+    <div class="panel" data-fold="save" data-open="0">
+      <h2><button class="fold">Save</button></h2>
+      <div class="body">
+        <div class="row">
+          <button class="btn alt" id="b-save">Save on this host</button>
+          <button class="btn alt" id="b-download">Download .zip</button>
+          <label class="btn alt">Open .zip<input type="file" id="f-zip" accept=".zip,application/zip"></label>
+        </div>
+        <table class="list"><tbody id="lib"></tbody></table>
+      </div>
+    </div>
+  </div>
+</div>
 
-<section class="panel">
-  <h2>Last calibration</h2>
-  <div id="imgs"></div>
-</section>
+<div class="panel" data-fold="last" data-open="0">
+  <h2><button class="fold">Last calibration</button></h2>
+  <div class="body" id="imgs"></div>
+</div>
 
 </div>
 <script src="/admin.js"></script>

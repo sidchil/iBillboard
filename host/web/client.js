@@ -35,8 +35,29 @@
     x.send(null);
   }
 
+  function standalone() {
+    if (window.navigator.standalone) return true;
+    try { return !!(window.matchMedia && (matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: fullscreen)').matches)); } catch (e) { return false; }
+  }
+  /* Height of 100vh: in an iOS Home Screen app this is the real screen height,
+   * while innerHeight can come up short by the status bar / home indicator,
+   * which left a black strip along the bottom (iPhone 7, 15 Pro). 0 where vh is unsupported. */
+  var probe = null;
+  function vh() {
+    if (!probe) {
+      probe = document.createElement('div');
+      probe.style.cssText = 'position:absolute;left:0;top:0;width:1px;height:100vh;visibility:hidden;pointer-events:none;';
+      document.body.appendChild(probe);
+    }
+    return probe.offsetHeight || 0;
+  }
   function measure() {
     W = window.innerWidth; H = window.innerHeight; DPR = window.devicePixelRatio || 1;
+    if (standalone()) {
+      var full = vh(), lng = Math.max(screen.width || 0, screen.height || 0);
+      if (full > H && full - H <= 120 && (!lng || full <= lng)) H = full;
+    }
+    document.body.style.height = H + 'px';
   }
 
   function hello() {
@@ -101,7 +122,6 @@
     } catch (e) {}
   }
   function wakeVideo() {
-    if (navigator.wakeLock) return;
     if (!vid) {
       var v = document.createElement('video');
       if (!('playsInline' in v)) return; /* pre-iOS 10: would go fullscreen */
@@ -119,13 +139,33 @@
       try { var p = vid.play(); if (p && p['catch']) p['catch'](function () {}); } catch (e) {}
     }
   }
-  function keepAwake() { wakeLock(); wakeVideo(); }
+  function keepAwake() { wakeLock(); wakeVideo(); awakeHint(); }
+  /* Most iOS versions only allow either method after a tap, so say so until one is running. */
+  var hint = document.getElementById('w');
+  function canKeepAwake() { return !!navigator.wakeLock || 'playsInline' in document.createElement('video'); }
+  function awake() { return !!lock || !!(vid && !vid.paused && vid.currentTime > 0); }
+  function awakeHint() {
+    if (hint) hint.style.display = canKeepAwake() && !awake() && !hidden() ? 'block' : 'none';
+  }
+  setInterval(awakeHint, 2000);
   if (document.addEventListener) {
     document.addEventListener('visibilitychange', function () {
       if (!document.hidden) keepAwake();
     }, false);
   }
   setInterval(keepAwake, 30000); /* re-arm if the OS dropped it */
+
+  /* On an iPad in Safari, a tap can take the page fullscreen (hides Safari's bars and the
+   * status bar). iPhones don't allow this for web pages; there a Home Screen app is the closest. */
+  function goFullscreen() {
+    var d = document, el = d.documentElement;
+    if (standalone() || d.fullscreenElement || d.webkitFullscreenElement) return;
+    if (!(d.fullscreenEnabled || d.webkitFullscreenEnabled)) return;
+    try {
+      var p = el.requestFullscreen ? el.requestFullscreen() : el.webkitRequestFullscreen();
+      if (p && p['catch']) p['catch'](function () {});
+    } catch (e) {}
+  }
 
   /* Tell the host right away when this display goes away or comes back,
    * so the admin page shows it offline/online without waiting for a timeout. */
@@ -153,10 +193,19 @@
   window.onresize = onResize;
   window.onorientationchange = onResize;
   document.ontouchmove = function (e) { if (e && e.preventDefault) e.preventDefault(); return false; };
-  document.onclick = function () {
+  /* iOS doesn't always send click to the document for a tap on a plain page, so also use touchend;
+   * both count as a tap that may start playback / wake lock / fullscreen. */
+  var lastTap = 0;
+  function tap() {
+    var now = (new Date()).getTime();
+    if (now - lastTap < 500) return;
+    lastTap = now;
     statusOn = !statusOn; st.style.display = statusOn ? 'block' : 'none';
-    keepAwake(); /* some browsers only grant wake lock / playback after a tap */
-  };
+    keepAwake();
+    goFullscreen();
+  }
+  document.onclick = tap;
+  document.ontouchend = tap;
   hello();
   keepAwake();
 })();
