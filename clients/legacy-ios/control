@@ -1,4 +1,4 @@
-Package: org.ibillboard.client
+Package: net.s1dc.ibillboard
 Name: iBillboard
 Version: 0.1.0
 Architecture: iphoneos-arm

@@ -7,7 +7,7 @@
 	<key>CFBundleExecutable</key>
 	<string>iBillboard</string>
 	<key>CFBundleIdentifier</key>
-	<string>org.ibillboard.client</string>
+	<string>net.s1dc.ibillboard</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
