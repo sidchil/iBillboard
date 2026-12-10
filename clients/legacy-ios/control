@@ -1,8 +1,8 @@
 Package: net.s1dc.ibillboard
 Name: iBillboard
-Version: 0.1.2
+Version: 0.1.3
 Architecture: iphoneos-arm
-Description: iBillboard display client (keeps the screen on, finds the host automatically).
+Description: iBillboard display client.
 Maintainer: sidchil
 Author: sidchil
 Section: Utilities
