@@ -242,6 +242,36 @@ class Handler(BaseHTTPRequestHandler):
         with open(os.path.join(WEB, name), "rb") as f:
             self.send(200, f.read(), ctype)
 
+    def video(self, name):
+        """Serve a small video with byte-range support; Safari refuses video without it."""
+        with open(os.path.join(WEB, name), "rb") as f:
+            data = f.read()
+        n = len(data)
+        m = re.match(r"bytes=(\d*)-(\d*)$", self.headers.get("Range", "").strip())
+        if m and (m.group(1) or m.group(2)):
+            if m.group(1):
+                a = int(m.group(1))
+                b = min(int(m.group(2)), n - 1) if m.group(2) else n - 1
+            else:  # suffix range: last N bytes
+                a, b = max(0, n - int(m.group(2))), n - 1
+            if a > b or a >= n:
+                self.send_response(416)
+                self.send_header("Content-Range", "bytes */%d" % n)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(206)
+            self.send_header("Content-Range", "bytes %d-%d/%d" % (a, b, n))
+            data = data[a:b + 1]
+        else:
+            self.send_response(200)
+        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "max-age=86400")
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_GET(self):
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
@@ -249,6 +279,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if p in ("/", "/index.html"):
                 return self.static("client.html", "text/html; charset=utf-8")
+            if p == "/wake.mp4":
+                return self.video("wake.mp4")
             if p == "/client.js":
                 return self.static("client.js", "application/javascript")
             if p == "/admin":

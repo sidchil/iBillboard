@@ -82,9 +82,57 @@
     }, 400);
   }
 
+  /* Keep the screen on as best a web page can:
+   *  - Screen Wake Lock API (iOS 16.4+ Safari, 18.4+ home-screen apps; Chrome 84+).
+   *  - Otherwise, on iOS 10+ / modern Android: a tiny muted inline video looping
+   *    in the background (playing video holds off auto-lock).
+   *  - iOS 3-9 cannot play inline video on iPhone, so there it is up to
+   *    Settings > General > Auto-Lock > Never. */
+  var lock = null, vid = null;
+  function wakeLock() {
+    var wl = navigator.wakeLock;
+    if (!wl || lock) return;
+    try {
+      wl.request('screen').then(function (l) {
+        lock = l;
+        l.addEventListener('release', function () { lock = null; });
+      }, function () {});
+    } catch (e) {}
+  }
+  function wakeVideo() {
+    if (navigator.wakeLock) return;
+    if (!vid) {
+      var v = document.createElement('video');
+      if (!('playsInline' in v)) return; /* pre-iOS 10: would go fullscreen */
+      v.setAttribute('muted', '');
+      v.setAttribute('playsinline', '');
+      v.setAttribute('webkit-playsinline', '');
+      v.setAttribute('loop', '');
+      v.muted = true; v.playsInline = true; v.loop = true;
+      v.style.cssText = 'position:absolute;left:0;top:0;width:1px;height:1px;opacity:0.01;pointer-events:none;';
+      v.src = '/wake.mp4';
+      document.body.appendChild(v);
+      vid = v;
+    }
+    if (vid.paused) {
+      try { var p = vid.play(); if (p && p['catch']) p['catch'](function () {}); } catch (e) {}
+    }
+  }
+  function keepAwake() { wakeLock(); wakeVideo(); }
+  if (document.addEventListener) {
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) keepAwake();
+    }, false);
+  }
+  setInterval(keepAwake, 30000); /* re-arm if the OS dropped it */
+
   window.onresize = onResize;
   window.onorientationchange = onResize;
   document.ontouchmove = function (e) { if (e && e.preventDefault) e.preventDefault(); return false; };
-  document.onclick = function () { statusOn = !statusOn; st.style.display = statusOn ? 'block' : 'none'; };
+  document.onclick = function () {
+    statusOn = !statusOn; st.style.display = statusOn ? 'block' : 'none';
+    keepAwake(); /* some browsers only grant wake lock / playback after a tap */
+  };
   hello();
+  keepAwake();
 })();
