@@ -1,8 +1,12 @@
 # iBillboard
 
-Use a bunch of iPhones, iPods and iPads as one big screen. Put them down however
+Use multiple iPhones, iPods, iPads as one big screen. Put them down however
 you want, take a photo of them, and each one figures out which part of the image
 to show.
+
+Theoretically, this should work with other devices as well, but this is designed 
+with older, mobile Apple devices in mind, hence the ipa format. This exists because
+iOS 9(?) and earlier seem to not allow webpages to keep the screen awake.
 
 Goal is iOS 3 through current. So far it's been run on two iPhone 4S (iOS 5.1.1)
 plus simulated devices in the test.
