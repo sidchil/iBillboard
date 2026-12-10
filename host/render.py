@@ -4,7 +4,7 @@ import math
 import cv2
 import numpy as np
 
-from calib import sim_scale, to3
+from calib import sim_scale
 
 
 def world_to_source(canvas, src_size, fit):
