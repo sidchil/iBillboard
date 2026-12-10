@@ -13,6 +13,8 @@ iBillboard_FILES = main.m
 iBillboard_FRAMEWORKS = UIKit Foundation CoreGraphics
 # Manual retain/release: ARC is not fully available on the oldest targets.
 iBillboard_CFLAGS = -fno-objc-arc
+# NSObject lives in CoreFoundation before iOS 7 and libobjc after; flat namespace finds it in either.
+iBillboard_LDFLAGS = -Wl,-flat_namespace
 
 include $(THEOS_MAKE_PATH)/application.mk
 
