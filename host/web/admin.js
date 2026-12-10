@@ -149,6 +149,33 @@
       call('/api/forget_all');
   });
 
+  /* ---- brightness ---- */
+  on('b-match', 'click', function () { call('/api/set?mode=' + (state.mode === 'match' ? 'show' : 'match')); });
+  on('b-guess', 'click', function () {
+    call('/api/match', null, function (j) {
+      if (j.error) return;
+      msg(j.matched ? 'Set ' + j.matched + ' device(s) from their model' + (j.unknown ? '; ' + j.unknown + ' in Safari need setting by hand (only the app reports its model).' : '.')
+                    : 'No models known: only devices running the iBillboard app report theirs.', j.matched ? 'ok' : 'bad');
+    });
+  });
+  on('b-reset', 'click', function () { call('/api/match?reset=1'); });
+  var levelTimer = null;
+  function sendLevel(el) {
+    el.nextSibling.innerHTML = el.value + '%';
+    if (levelTimer) clearTimeout(levelTimer);
+    levelTimer = setTimeout(function () {
+      call('/api/level?id=' + enc(el.getAttribute('data-lev')) + '&v=' + (el.value / 100));
+    }, 120);
+  }
+  on('levels', 'change', function (e) { var el = up(e.target, 'data-lev'); if (el) sendLevel(el); });
+  $('levels').addEventListener('input', function (e) { var el = up(e.target, 'data-lev'); if (el) sendLevel(el); }, false);
+  var levelSig = '', sliding = false;
+  function slide(v) { return function () { sliding = v; if (!v) levelSig = ''; }; }
+  $('levels').addEventListener('touchstart', slide(true), false);
+  $('levels').addEventListener('mousedown', slide(true), false);
+  document.addEventListener('touchend', slide(false), false);
+  document.addEventListener('mouseup', slide(false), false);
+
   /* ---- instances & saving ---- */
   function newInstance() {
     var name = prompt('Name for the new instance:', 'Instance ' + (state.instances.length + 1));
@@ -201,7 +228,7 @@
   });
 
   /* don't redraw a control the user is using */
-  document.addEventListener('focus', function (e) { editing = e.target.tagName === 'SELECT'; }, true);
+  document.addEventListener('focus', function (e) { editing = e.target.tagName === 'SELECT' || e.target.type === 'range'; }, true);
   document.addEventListener('blur', function () { editing = false; }, true);
 
   function ua(s) {
@@ -286,6 +313,19 @@
         if (picked[d.id]) n++;
         return '<label class="check"><input type="checkbox" data-sdev="' + esc(d.id) + '"' + (picked[d.id] ? ' checked' : '') + '> #' +
           esc(d.n) + ' ' + esc(ua(d.ua) || 'device') + (d.online ? '' : ' <span class="dim">(offline)</span>') + '</label>';
+      }).join('') : '<p class="note">No devices in this instance yet.</p>';
+    }
+
+    /* brightness rows */
+    setClass($('b-match'), 'on', s.mode === 'match');
+    var lsig = JSON.stringify([s.id, s.devices.map(function (d) { return [d.id, d.n, d.level, d.online, d.model, d.backlight]; })]);
+    if (lsig !== levelSig && !editing && !sliding) {
+      levelSig = lsig;
+      $('levels').innerHTML = s.devices.length ? s.devices.map(function (d) {
+        var pct = Math.round(d.level * 100);
+        return '<div class="lrow"><span class="lname">#' + esc(d.n) + ' ' + esc(d.model || ua(d.ua) || 'device') +
+          '<span class="sub">' + (d.backlight ? 'real brightness' : 'dims the picture') + (d.online ? '' : ' · offline') + '</span></span>' +
+          '<input type="range" min="5" max="100" step="1" value="' + pct + '" data-lev="' + esc(d.id) + '"><span class="lval">' + pct + '%</span></div>';
       }).join('') : '<p class="note">No devices in this instance yet.</p>';
     }
 

@@ -142,3 +142,10 @@ img.dbg { max-width: 100%; display: block; margin: 0 0 12px; border: 1px dashed 
 .check { display: block; padding: 4px 0; cursor: pointer; }
 .check input { width: 18px; height: 18px; margin: 0 8px 0 0; vertical-align: -3px; }
 .check .dim { font-size: .9em; }
+
+/* brightness */
+.levels { margin-top: 14px; }
+.lrow { padding: 6px 0; border-bottom: 1px dashed rgba(168, 134, 179, .4); }
+.lrow .lname { display: inline-block; width: 45%; vertical-align: middle; }
+.lrow input { width: 38%; vertical-align: middle; }
+.lrow .lval { display: inline-block; width: 12%; text-align: right; vertical-align: middle; color: #ebbbfa; }

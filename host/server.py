@@ -32,6 +32,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import calib  # noqa: E402
 import render  # noqa: E402
 import video  # noqa: E402
+import models  # noqa: E402
 from instances import Instance, clean_name, load_zip, slug  # noqa: E402
 
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
@@ -79,6 +80,8 @@ class Device:
         self.polling = 0       # long-polls currently open
         self.gone = False      # said goodbye, or its connection dropped
         self.cap = "v"         # "v" plays video inline, "j" gets the JPEG flipbook
+        self.model = ""        # hw.machine, reported by the app (e.g. "iPhone4,1")
+        self.backlight = False # the app can set the real screen brightness
 
     def geom(self):
         return (self.w, self.h, self.dpr)
@@ -235,6 +238,8 @@ class Host:
 
     def frame_key(self, d):
         inst = self.instances[d.inst]
+        if inst.mode == "match":
+            return "w%s" % inst.id
         if inst.mode == "show" and self._calibrated(inst, d):
             if self._video_on(inst):
                 return "v%s-%s-%d" % (inst.id, inst.video_ready, inst.play_ver)
@@ -297,7 +302,7 @@ class Host:
 
     # ---- device API ----
 
-    def hello(self, dev_id, w, h, dpr, ua, cap="v"):
+    def hello(self, dev_id, w, h, dpr, ua, cap="v", model="", backlight=False):
         with self.cv:
             d = self.devices.get(dev_id) if dev_id else None
             if d is None:
@@ -313,6 +318,8 @@ class Host:
                 inst = next((i for i in self.instances.values() if d.id in i.members), None) \
                     or self.instances[self.default]
             d.cap = "j" if cap == "j" else "v"
+            d.model = model if re.match(r"^[A-Za-z]+[0-9]+,[0-9]+$", model or "") else ""
+            d.backlight = bool(backlight)
             changed = self._join(d, inst, inst.members.get(d.id))
             m = self._marker(d)
             if inst.caps.get(m) != d.cap:
@@ -323,7 +330,10 @@ class Host:
                 self._save_session()
             return d, m
 
-    def poll(self, dev_id, key, alive=lambda: True):
+    def level(self, d):
+        return self.instances[d.inst].levels.get(self._marker(d), 1.0)
+
+    def poll(self, dev_id, key, alive=lambda: True, level=None):
         """Long-poll for a new frame. Returns None if the client hung up while waiting."""
         deadline = time.time() + POLL_TIMEOUT
         with self.cv:
@@ -342,9 +352,10 @@ class Host:
                         return {"bye": True}
                     k = self.frame_key(d)
                     left = deadline - time.time()
-                    if k != key or left <= 0:
-                        ext = "png" if k.startswith("m") else "jpg"
-                        r = {"k": k, "url": "/frame/%s/%s.%s" % (d.id, k, ext), "n": self._marker(d) + 1}
+                    lv = self.level(d)
+                    if k != key or left <= 0 or (level is not None and abs(level - lv) > 0.004):
+                        ext = "png" if k[0] in "mw" else "jpg"
+                        r = {"k": k, "url": "/frame/%s/%s.%s" % (d.id, k, ext), "n": self._marker(d) + 1, "l": lv}
                         if k.startswith("v"):
                             r["video"] = self._video_for(self.instances[d.inst], d)
                         return r
@@ -374,7 +385,10 @@ class Host:
             hit = inst.frames.get((dev_id, k))
             if hit:
                 return hit
-            if not k.startswith("m"):  # a still, or a video's first frame
+            if k.startswith("w"):  # brightness matching: plain white
+                img = np.full((max(1, int(d.h * d.dpr)), max(1, int(d.w * d.dpr)), 3), 255, np.uint8)
+                out = ("image/png", render.encode_png(img))
+            elif not k.startswith("m"):  # a still, or a video's first frame
                 if not inst.prepared or inst.prepared[0] != inst.show_ver:
                     src = inst.content if inst.content is not None else render.test_pattern(inst.layout.canvas)
                     s, A = render.prepare_source(src, inst.layout, inst.fit)
@@ -426,7 +440,7 @@ class Host:
     def set(self, inst_id, mode=None, fit=None, test_pattern=False):
         with self.cv:
             inst = self._inst(inst_id)
-            if mode in ("markers", "show"):
+            if mode in ("markers", "show", "match"):
                 inst.mode = mode
             if fit in ("cover", "contain"):
                 inst.fit = fit
@@ -515,6 +529,38 @@ class Host:
             if d is not None:
                 d.inst = None
             self._save_session()
+
+    def set_level(self, dev_id, v, inst_id=None):
+        """Brightness for one device, from its own edge drag or from the admin page."""
+        v = round(min(1.0, max(0.05, float(v))), 3)
+        with self.cv:
+            d = self.devices.get(dev_id)
+            inst = self.instances.get(d.inst) if d else None
+            if inst is None or (inst_id and inst.id != inst_id):
+                raise ValueError("no such device")
+            inst.levels[self._marker(d)] = v
+            self.cv.notify_all()
+            self._save_session()
+
+    def match_by_model(self, inst_id, reset=False):
+        """Starting levels from each model's typical maximum brightness (or all back to 100%)."""
+        with self.cv:
+            inst = self._inst(inst_id)
+            known = {}
+            for dev_id, m in inst.members.items():
+                d = self.devices.get(dev_id)
+                nits = models.lookup(d.model)[1] if d else None
+                if nits:
+                    known[m] = nits
+            if reset:
+                inst.levels = {}
+            elif known:
+                target = min(known.values())
+                for m, nits in known.items():
+                    inst.levels[m] = round(target / float(nits), 3)
+            self.cv.notify_all()
+            self._save_session()
+            return {"matched": len(known) if not reset else 0, "unknown": len(inst.members) - len(known)}
 
     def forget_all(self, inst_id):
         """Forget every device in an instance; they rejoin with new numbers when they reconnect."""
@@ -649,7 +695,9 @@ class Host:
                 return {"id": dev_id, "n": m + 1, "w": g[0], "h": g[1], "dpr": g[2],
                         "ua": d.ua if d else "", "online": d is not None and self._online(d, now),
                         "calibrated": cal, "rms_px": round(inst.layout.rms[m], 2) if cal else None,
-                        "plays": inst.caps.get(m)}
+                        "plays": inst.caps.get(m), "level": inst.levels.get(m, 1.0),
+                        "model": models.lookup(d.model)[0] if d else None,
+                        "backlight": bool(d and d.backlight)}
 
             return {
                 "instances": [{"id": i.id, "name": i.name, "default": i.id == self.default,
@@ -806,10 +854,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.static("fonts/" + p[7:], FONTS[p[7:]], cache=True)
             if p == "/api/hello":
                 d, m = HOST.hello(q.get("id", ""), int(float(q["w"])), int(float(q["h"])),
-                                  float(q.get("dpr", 1) or 1), self.headers.get("User-Agent", ""), q.get("cap", "v"))
+                                  float(q.get("dpr", 1) or 1), self.headers.get("User-Agent", ""), q.get("cap", "v"),
+                                  q.get("model", ""), q.get("bl") == "1")
                 return self.send(200, {"id": d.id, "n": m + 1, "cv": client_version()})
             if p == "/api/poll":
-                r = HOST.poll(q.get("id", ""), q.get("k", ""), self.alive)
+                lv = q.get("l")
+                r = HOST.poll(q.get("id", ""), q.get("k", ""), self.alive,
+                              float(lv) if lv and re.match(r"^[0-9.]{1,6}$", lv) else None)
                 if r is None:
                     self.close_connection = True
                     return
@@ -824,6 +875,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(404, "not found", "text/plain")
                 ctype = {"mp4": "video/mp4", "m4a": "audio/mp4"}.get(what, "image/jpeg")
                 return self.serve_file(path, ctype)
+            if p == "/api/level":  # from the device itself (its right-edge drag)
+                HOST.set_level(q.get("id", ""), float(q["v"]))
+                return self.send(200, {"ok": True})
             if p == "/api/bye":
                 HOST.bye(q.get("id", ""))
                 return self.send(200, {"ok": True})
@@ -902,6 +956,11 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/forget":
                 HOST.forget(q.get("id", ""))
                 return self.send(200, {"ok": True})
+            if u.path == "/api/level":
+                HOST.set_level(q.get("id", ""), float(q["v"]), inst)
+                return self.send(200, {"ok": True})
+            if u.path == "/api/match":
+                return self.send(200, HOST.match_by_model(inst, q.get("reset") == "1"))
             if u.path == "/api/forget_all":
                 HOST.forget_all(inst)
                 return self.send(200, {"ok": True})

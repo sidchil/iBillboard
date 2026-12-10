@@ -75,6 +75,7 @@ class Instance:
         self.audio_host = False
         self.audio_devs = set()    # device ids that play the sound
         self.caps = {}             # marker -> "v" plays video inline, "j" needs the JPEG flipbook
+        self.levels = {}           # marker -> brightness 0.05..1 (1 = untouched)
         self.video_error = None
 
     def free_marker(self):
@@ -115,7 +116,7 @@ class Instance:
             "fit": self.fit,
             "quarter_turns": self.quarter_turns,
             "devices": {dev: {"marker": m, "geom": list(self.geoms[m]) if m in self.geoms else None,
-                              "plays": self.caps.get(m)}
+                              "plays": self.caps.get(m), "level": self.levels.get(m, 1.0)}
                         for dev, m in self.members.items()},
             "detections": {str(m): [[float(x), float(y)] for x, y in c]
                            for m, c in (self.detections or {}).items()},
@@ -196,7 +197,7 @@ def load_zip(data, inst_id, media_dir=None):
         raise ValueError("not an iBillboard instance, or from an incompatible version")
 
     inst = Instance(inst_id, doc.get("name"))
-    inst.mode = doc.get("mode") if doc.get("mode") in ("markers", "show") else "markers"
+    inst.mode = doc.get("mode") if doc.get("mode") in ("markers", "show", "match") else "markers"
     inst.fit = doc.get("fit") if doc.get("fit") in ("cover", "contain") else "cover"
     inst.quarter_turns = int(_num(doc.get("quarter_turns", 0), 0, 3))
 
@@ -217,6 +218,8 @@ def load_zip(data, inst_id, media_dir=None):
             inst.geoms[m] = (int(_num(g[0], 1, 20000)), int(_num(g[1], 1, 20000)), float(_num(g[2], 0.25, 8)))
         if info.get("plays") in ("v", "j"):
             inst.caps[m] = info["plays"]
+        if "level" in info:
+            inst.levels[m] = round(float(_num(info["level"], 0.05, 1.0)), 3)
 
     det = doc.get("detections") or {}
     if not isinstance(det, dict) or len(det) > calib.MAX_MARKERS:

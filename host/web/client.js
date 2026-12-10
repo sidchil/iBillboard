@@ -65,7 +65,7 @@
     var g = ++gen;
     measure();
     status('iBillboard: connecting&hellip; ' + W + '&times;' + H + ' @' + DPR + 'x');
-    get('/api/hello?id=' + id + '&w=' + W + '&h=' + H + '&dpr=' + DPR + '&cap=' + (INLINE ? 'v' : 'j'), function (r) {
+    get('/api/hello?id=' + id + '&w=' + W + '&h=' + H + '&dpr=' + DPR + '&cap=' + (INLINE ? 'v' : 'j') + NATIVE_INFO, function (r) {
       if (g !== gen) return;
       if (!r || !r.id) { setTimeout(function () { if (g === gen) hello(); }, 2000); return; }
       /* the host has a newer version of this page: load it */
@@ -77,11 +77,12 @@
   }
 
   function poll(g) {
-    get('/api/poll?id=' + id + '&k=' + encodeURIComponent(key), function (r) {
+    get('/api/poll?id=' + id + '&k=' + encodeURIComponent(key) + '&l=' + level.toFixed(3), function (r) {
       if (g !== gen) return;
       if (!r) { status('iBillboard #' + num + ': host unreachable, retrying&hellip;'); setTimeout(function () { if (g === gen) hello(); }, 2000); return; }
       if (r.unknown) { hello(); return; }
       if (r.bye) { if (!hidden()) hello(); return; }
+      if (typeof r.l === 'number' && !drag && Math.abs(r.l - level) > 0.004) setLevel(r.l, false);
       if (r.k !== key) {
         key = r.k;
         if (!r.video || !V || V.mp4 !== r.video.mp4) show(r.url, g); /* still, or a video's first frame */
@@ -200,6 +201,57 @@
     document.addEventListener('webkitvisibilitychange', onVisibility, false);
   }
 
+  /* ---- brightness ----
+   * Each screen has a level the host keeps (0.05..1). In the app on iOS 5+ it sets the real
+   * backlight; otherwise a black layer dims the picture. Drag up/down along the right edge
+   * to change it on the device; the admin page's slider follows, and the other way round. */
+  var NATIVE_INFO = (function () {
+    var m = location.search.match(/[?&]model=([A-Za-z]+[0-9]+,[0-9]+)/);
+    return (/[?&]bl=1/.test(location.search) ? '&bl=1' : '') + (m ? '&model=' + encodeURIComponent(m[1]) : '');
+  })();
+  var BACKLIGHT = NATIVE_INFO.indexOf('bl=1') >= 0;
+  var level = 1, drag = null, bridge = null, barTimer = null, sentAt = 0, sendTimer = null;
+  var dim = document.getElementById('dim'), bar = document.getElementById('b'), barFill = document.getElementById('bf');
+  function toApp(url) { /* ask the app via a hidden iframe it intercepts */
+    if (!bridge) {
+      bridge = document.createElement('iframe');
+      bridge.style.cssText = 'position:absolute;width:1px;height:1px;left:-10px;top:-10px;border:0;visibility:hidden;';
+      document.body.appendChild(bridge);
+    }
+    bridge.src = url;
+  }
+  function setLevel(v, report) {
+    level = Math.max(0.05, Math.min(1, v));
+    if (BACKLIGHT) toApp('ibb://brightness?v=' + level.toFixed(3));
+    else { dim.style.opacity = (1 - level).toFixed(3); dim.style.display = level < 0.999 ? 'block' : 'none'; }
+    barFill.style.height = Math.round(level * 100) + '%';
+    if (report) sendLevel();
+  }
+  function sendLevel() { /* at most ~4 per second while dragging, plus the final value */
+    var now = (new Date()).getTime();
+    if (sendTimer) { clearTimeout(sendTimer); sendTimer = null; }
+    if (now - sentAt < 250) { sendTimer = setTimeout(sendLevel, 250 - (now - sentAt)); return; }
+    sentAt = now;
+    if (id) get('/api/level?id=' + id + '&v=' + level.toFixed(3), function () {});
+  }
+  function showBar(on) {
+    if (barTimer) { clearTimeout(barTimer); barTimer = null; }
+    if (on) bar.style.display = 'block';
+    else barTimer = setTimeout(function () { bar.style.display = 'none'; }, 1200);
+  }
+  function touchXY(e) { var t = e.touches && e.touches[0] || e.changedTouches && e.changedTouches[0]; return t ? [t.pageX, t.pageY] : null; }
+  document.ontouchstart = function (e) {
+    var p = touchXY(e || window.event);
+    if (p && p[0] > W - Math.max(44, W * 0.12)) { drag = { y: p[1], l: level, moved: false }; barFill.style.height = Math.round(level * 100) + '%'; showBar(true); }
+  };
+  document.ontouchmove = function (e) {
+    e = e || window.event;
+    if (e && e.preventDefault) e.preventDefault();
+    var p = drag && touchXY(e);
+    if (p) { drag.moved = true; setLevel(drag.l + (drag.y - p[1]) / (H * 0.7), true); }
+    return false;
+  };
+
   /* ---- video ----
    * Every device plays its own clip, positioned by the host's clock: at host time T the
    * clip is at ((T - start) / 1000) mod dur seconds. Small drift is fixed by nudging the
@@ -268,7 +320,7 @@
         vel.setAttribute('muted', '');
         vel.setAttribute('playsinline', '');
         vel.setAttribute('webkit-playsinline', '');
-        vel.style.cssText = 'position:absolute;left:0;top:0;width:' + W + 'px;height:' + H + 'px;visibility:hidden;object-fit:fill;background:#000;';
+        vel.style.cssText = 'position:absolute;z-index:2;left:0;top:0;width:' + W + 'px;height:' + H + 'px;visibility:hidden;object-fit:fill;background:#000;';
         vel.src = v.mp4;
         document.body.insertBefore(vel, st);
         if (vel.load) vel.load();
@@ -331,12 +383,12 @@
 
   window.onresize = onResize;
   window.onorientationchange = onResize;
-  document.ontouchmove = function (e) { if (e && e.preventDefault) e.preventDefault(); return false; };
   /* iOS doesn't always send click to the document for a tap on a plain page, so also use touchend;
    * both count as a tap that may start playback / wake lock / fullscreen. */
   var lastTap = 0;
   function tap() {
     var now = (new Date()).getTime();
+    if (drag) { var moved = drag.moved; drag = null; showBar(false); if (moved) { sendLevel(); lastTap = now; return; } }
     if (now - lastTap < 500) return;
     lastTap = now;
     statusOn = !statusOn; st.style.display = statusOn ? 'block' : 'none';

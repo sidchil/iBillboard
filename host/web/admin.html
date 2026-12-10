@@ -21,6 +21,7 @@
     <button data-sec="wall">Wall</button>
     <button data-sec="sound">Sound <span class="badge" id="nb-sound"></span></button>
     <button data-sec="devices">Devices <span class="badge" id="nb-devices"></span></button>
+    <button data-sec="bright">Brightness</button>
     <button data-sec="instances">Instances &amp; saving</button>
     <button data-sec="calib">Last calibration</button>
     <button data-sec="help">Help</button>
@@ -85,6 +86,19 @@
           </table>
         </div>
         <div class="row foot"><button class="btn danger" id="b-forget-all">Forget all</button></div>
+      </div>
+    </section>
+
+    <section class="sec" id="sec-bright">
+      <div class="panel">
+        <h2>Brightness</h2>
+        <div class="row">
+          <button class="btn alt" id="b-match">Show white</button>
+          <button class="btn alt" id="b-guess">Match by model</button>
+          <button class="btn alt" id="b-reset">All to 100%</button>
+        </div>
+        <div class="levels" id="levels"></div>
+        <p class="note">Drag up or down along the right edge of a screen to set it there; these sliders follow. In the iBillboard app (iOS 5 and later) this sets the real brightness; elsewhere it dims the picture. Turn off Auto-Brightness, True Tone and Night Shift on the devices, or they'll undo it.</p>
       </div>
     </section>
 

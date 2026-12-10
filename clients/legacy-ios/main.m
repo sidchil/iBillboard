@@ -17,6 +17,9 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/sysctl.h>
+#include <signal.h>
+#include <unistd.h>
 
 static NSString *const kHostKey = @"host";
 static const NSTimeInterval kSearchTime = 3.0;
@@ -396,8 +399,14 @@ static const int kCountdown = 3;
     current = [base copy];
     loaded = NO;
     msg.text = [NSString stringWithFormat:@"Connecting to %@…", base];
-    /* ?native=1 tells the page it can play video inline */
-    NSURL *u = [NSURL URLWithString:[base stringByAppendingString:@"?native=1"]];
+    /* tell the page it's in the app: it can play video inline, maybe set the
+       backlight (iOS 5+), and which model this is (for brightness matching) */
+    char machine[64] = "";
+    size_t len = sizeof(machine) - 1;
+    sysctlbyname("hw.machine", machine, &len, NULL, 0);
+    BOOL bl = [[UIScreen mainScreen] respondsToSelector:@selector(setBrightness:)];
+    NSString *q = [NSString stringWithFormat:@"?native=1&bl=%d&model=%s", bl ? 1 : 0, machine];
+    NSURL *u = [NSURL URLWithString:[base stringByAppendingString:q]];
     NSURLRequest *r = [NSURLRequest requestWithURL:u
                                        cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                    timeoutInterval:10];
@@ -414,6 +423,24 @@ static const int kCountdown = 3;
     NSString *ok = [web stringByEvaluatingJavaScriptFromString:
         @"(document.readyState != 'loading' && document.getElementById('s')) ? '1' : ''"];
     if ([ok isEqualToString:@"1"]) [self webViewDidFinishLoad:web];
+}
+
+/* The page asks for things only the app can do by loading ibb:// URLs (in a hidden iframe). */
+- (BOOL)webView:(UIWebView *)w shouldStartLoadWithRequest:(NSURLRequest *)r navigationType:(UIWebViewNavigationType)t {
+    NSURL *u = [r URL];
+    if (![[u scheme] isEqualToString:@"ibb"]) return YES;
+    if ([[u host] isEqualToString:@"brightness"]) {
+        NSString *query = [u query];
+        NSRange eq = [query rangeOfString:@"v="];
+        UIScreen *screen = [UIScreen mainScreen];
+        if (eq.location != NSNotFound && [screen respondsToSelector:@selector(setBrightness:)]) {
+            float v = [[query substringFromIndex:eq.location + 2] floatValue];
+            if (v < 0.02f) v = 0.02f;
+            if (v > 1.0f) v = 1.0f;
+            [screen setBrightness:v];
+        }
+    }
+    return NO;
 }
 
 - (void)webViewDidFinishLoad:(UIWebView *)w {
@@ -510,7 +537,43 @@ static const int kCountdown = 3;
 
 @end
 
+/* An older copy of this app that is still alive (for example suspended in the background
+ * while Cydia installed an update) keeps the app's name registered with launchd, and every
+ * new launch then aborts inside UIApplicationMain. Close any such copy first. */
+static int sameName(const char *a, const char *b) {  /* the armv7 SDK stubs lack strcmp */
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+
+static void closeStaleCopies(void) {
+    int mib[3] = { CTL_KERN, KERN_PROC, KERN_PROC_ALL };
+    size_t size = 0;
+    if (sysctl(mib, 3, NULL, &size, NULL, 0) != 0 || size == 0) return;
+    size += size / 4;
+    struct kinfo_proc *procs = malloc(size);
+    if (!procs) return;
+    if (sysctl(mib, 3, procs, &size, NULL, 0) != 0) { free(procs); return; }
+    pid_t me = getpid(), stale[16];
+    int n = 0;
+    for (size_t i = 0; i < size / sizeof(struct kinfo_proc) && n < 16; i++) {
+        struct kinfo_proc *p = &procs[i];
+        if (p->kp_proc.p_pid != me && p->kp_eproc.e_ucred.cr_uid == getuid()
+                && sameName(p->kp_proc.p_comm, "iBillboard"))
+            stale[n++] = p->kp_proc.p_pid;
+    }
+    free(procs);
+    for (int i = 0; i < n; i++) kill(stale[i], SIGKILL);
+    for (int tries = 0; n && tries < 40; tries++) {  /* wait up to 2 s for them to go */
+        int alive = 0;
+        for (int i = 0; i < n; i++) if (kill(stale[i], 0) == 0) alive++;
+        if (!alive) break;
+        usleep(50000);
+    }
+    if (n) usleep(300000);  /* let launchd release the name */
+}
+
 int main(int argc, char *argv[]) {
+    closeStaleCopies();
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     int r = UIApplicationMain(argc, argv, nil, @"IBBAppDelegate");
     [pool release];

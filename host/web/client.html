@@ -10,13 +10,19 @@
 <title>iBillboard</title>
 <style>
 html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #000; }
-#f { position: absolute; left: 0; top: 0; display: block; border: 0; }
-#s, #w { position: absolute; left: 6px; top: 24px; color: #9a9a9a; font: 13px Helvetica, Arial, sans-serif; background: rgba(0,0,0,0.6); padding: 4px 6px; }
+#f { position: absolute; left: 0; top: 0; display: block; border: 0; z-index: 1; }
+video { z-index: 2; }
+#dim { position: absolute; left: 0; top: 0; width: 100%; height: 100%; background: #000; opacity: 0; z-index: 5; pointer-events: none; display: none; }
+#b { position: absolute; right: 6px; top: 10%; height: 80%; width: 10px; border: 1px solid #888; background: rgba(0,0,0,0.5); z-index: 12; display: none; }
+#bf { position: absolute; left: 0; bottom: 0; width: 100%; background: #ddd; }
+#s, #w { z-index: 10; position: absolute; left: 6px; top: 24px; color: #9a9a9a; font: 13px Helvetica, Arial, sans-serif; background: rgba(0,0,0,0.6); padding: 4px 6px; }
 #w { top: auto; bottom: 30px; color: #ddd; display: none; }
 </style>
 </head>
 <body>
 <img id="f" alt="">
+<div id="dim"></div>
+<div id="b"><div id="bf"></div></div>
 <div id="s">iBillboard: connecting&hellip;</div>
 <div id="w">Tap once to keep the screen awake</div>
 <script src="/client.js"></script>
