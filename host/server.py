@@ -39,6 +39,11 @@ LIB_RE = re.compile(r"^[a-z0-9-]{1,60}$")
 POLL_TIMEOUT = 20.0
 OFFLINE_GRACE = 10.0  # seconds past an expected poll before a silent device counts as offline
 ID_RE = re.compile(r"^[0-9a-f]{8}$")
+FONTS = {"cormorant-garamond-latin.woff2": "font/woff2", "cormorant-garamond.woff": "font/woff",
+         "OFL.txt": "text/plain; charset=utf-8"}
+# Admin page: only this host's own script, styles, fonts and images; no framing, no forms elsewhere.
+ADMIN_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; "
+             "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
 def decode_image(data):
@@ -481,7 +486,7 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             return False
 
-    def send(self, code, body, ctype="application/json", cache=False):
+    def send(self, code, body, ctype="application/json", cache=False, headers=None):
         if isinstance(body, (dict, list)):
             body = json.dumps(body).encode()
         elif isinstance(body, str):
@@ -490,12 +495,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "max-age=86400" if cache else "no-store, no-cache")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
-    def static(self, name, ctype):
+    def static(self, name, ctype, **kw):
         with open(os.path.join(WEB, name), "rb") as f:
-            self.send(200, f.read(), ctype)
+            self.send(200, f.read(), ctype, **kw)
 
     def video(self, name):
         """Serve a small video with byte-range support; Safari refuses video without it."""
@@ -556,7 +564,15 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/client.js":
                 return self.static("client.js", "application/javascript")
             if p == "/admin":
-                return self.static("admin.html", "text/html; charset=utf-8")
+                return self.static("admin.html", "text/html; charset=utf-8", headers={
+                    "Content-Security-Policy": ADMIN_CSP, "X-Frame-Options": "DENY",
+                    "Referrer-Policy": "no-referrer"})
+            if p == "/admin.css":
+                return self.static("admin.css", "text/css; charset=utf-8")
+            if p == "/admin.js":
+                return self.static("admin.js", "application/javascript; charset=utf-8")
+            if p.startswith("/fonts/") and p[7:] in FONTS:
+                return self.static("fonts/" + p[7:], FONTS[p[7:]], cache=True)
             if p == "/api/hello":
                 d, m = HOST.hello(q.get("id", ""), int(float(q["w"])), int(float(q["h"])),
                                   float(q.get("dpr", 1) or 1), self.headers.get("User-Agent", ""))
