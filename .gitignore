@@ -6,3 +6,4 @@ test_out/
 host/repo/
 clients/legacy-ios/.theos/
 clients/legacy-ios/packages/
+.wrangler/
