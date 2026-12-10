@@ -42,6 +42,7 @@ static NSString *const kHostKey = @"host";
     NSMutableArray *pending;   /* services being resolved (must be retained) */
     NSString *current;         /* base URL currently loaded, e.g. http://1.2.3.4:8080/ */
     BOOL loaded;
+    NSTimer *readyTimer;       /* iOS 5 may never report the page finished loading */
 }
 @end
 
@@ -196,11 +197,25 @@ static NSString *const kHostKey = @"host";
                                        cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                    timeoutInterval:10];
     [web loadRequest:r];
+    [readyTimer invalidate];
+    readyTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 target:self
+                                                selector:@selector(checkReady) userInfo:nil repeats:YES];
+}
+
+/* The display page keeps a long-poll request open; on iOS 5 that can stop
+ * webViewDidFinishLoad from ever firing, so also ask the page directly. */
+- (void)checkReady {
+    if (loaded || !current) { [readyTimer invalidate]; readyTimer = nil; return; }
+    NSString *ok = [web stringByEvaluatingJavaScriptFromString:
+        @"(document.readyState != 'loading' && document.getElementById('s')) ? '1' : ''"];
+    if ([ok isEqualToString:@"1"]) [self webViewDidFinishLoad:web];
 }
 
 - (void)webViewDidFinishLoad:(UIWebView *)w {
     if (loaded || !current) return;
     loaded = YES;
+    [readyTimer invalidate];
+    readyTimer = nil;
     NSString *hp = [[current stringByReplacingOccurrencesOfString:@"http://" withString:@""]
                     stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"/"]];
     [[NSUserDefaults standardUserDefaults] setObject:hp forKey:kHostKey];
