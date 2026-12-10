@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>iBillboard admin</title>
+<style>
+  body { font: 15px -apple-system, Helvetica, Arial, sans-serif; margin: 0; padding: 16px; background: #111; color: #eee; max-width: 900px; }
+  h1 { font-size: 22px; margin: 0 0 12px; }
+  h2 { font-size: 16px; margin: 22px 0 8px; color: #aaa; text-transform: uppercase; letter-spacing: .05em; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  button, label.btn { background: #2b6cff; color: #fff; border: 0; border-radius: 8px; padding: 10px 14px; font: inherit; cursor: pointer; }
+  button.alt, label.alt { background: #333; }
+  input[type=file] { display: none; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  td, th { text-align: left; padding: 5px 6px; border-bottom: 1px solid #262626; }
+  .ok { color: #4caf50; } .bad { color: #ff6b6b; } .dim { color: #777; }
+  img.dbg { max-width: 100%; border-radius: 6px; margin-top: 8px; display: block; }
+  #msg { margin-top: 10px; min-height: 1.2em; }
+  ol { padding-left: 20px; color: #bbb; }
+</style>
+</head>
+<body>
+<h1>iBillboard</h1>
+<ol>
+  <li>On every display device open <b id="url"></b> (Add to Home Screen for fullscreen). Set Auto-Lock to Never and brightness to max.</li>
+  <li>Lay the devices out. Each shows a marker.</li>
+  <li>Take one photo of all of them (whole screens visible, avoid glare), then upload it here.</li>
+</ol>
+
+<h2>Calibrate</h2>
+<div class="row">
+  <button class="alt" onclick="post('/api/set?mode=markers')">Show markers</button>
+  <label class="btn">Take / upload calibration photo<input type="file" accept="image/*" capture="environment" onchange="upload('/api/photo', this)"></label>
+  <button class="alt" onclick="post('/api/rotate')">Rotate 90&deg;</button>
+</div>
+<div id="msg"></div>
+
+<h2>Content</h2>
+<div class="row">
+  <label class="btn">Show a picture<input type="file" accept="image/*" onchange="upload('/api/content', this)"></label>
+  <button class="alt" onclick="post('/api/set?test=1')">Test pattern</button>
+  <button class="alt" onclick="post('/api/set?fit=cover')">Fill</button>
+  <button class="alt" onclick="post('/api/set?fit=contain')">Fit</button>
+</div>
+<p class="dim" id="summary"></p>
+
+<h2>Devices</h2>
+<table><thead><tr><th>#</th><th>Viewport</th><th>Status</th><th>Error</th><th>Browser</th><th></th></tr></thead><tbody id="devs"></tbody></table>
+
+<h2>Last calibration</h2>
+<div id="imgs"></div>
+
+<script>
+document.getElementById('url').textContent = location.origin + '/';
+const $ = (id) => document.getElementById(id);
+function msg(t, cls) { $('msg').className = cls || ''; $('msg').textContent = t; }
+
+async function post(url, body) {
+  const r = await fetch(url, { method: 'POST', body });
+  const j = await r.json();
+  if (j.error) msg(j.error, 'bad');
+  refresh();
+  return j;
+}
+
+async function upload(url, input) {
+  const f = input.files[0];
+  input.value = '';
+  if (!f) return;
+  msg('Uploading ' + Math.round(f.size / 1024) + ' KB…');
+  const j = await post(url, f);
+  if (j.error) return;
+  if (url === '/api/photo') {
+    let t = 'Found ' + j.found.length + ' device(s): ' + j.found.map(n => '#' + n).join(' ');
+    if (j.missing.length) t += ' — NOT found: ' + j.missing.map(n => '#' + n).join(' ');
+    if (j.unregistered.length) t += ' — markers from unknown devices: ' + j.unregistered.join(' ');
+    msg(t, j.missing.length ? 'bad' : 'ok');
+  } else msg('Content updated.', 'ok');
+}
+
+function ua(s) {
+  const m = s.match(/(iPhone|iPad|iPod)[^;)]*;[^)]*OS ([\d_]+)/) || s.match(/(Android [\d.]+)/);
+  return m ? (m[2] ? m[1] + ' iOS ' + m[2].replace(/_/g, '.') : m[1]) : s.slice(0, 40);
+}
+
+let lastVer = -1;
+async function refresh() {
+  const s = await (await fetch('/api/state')).json();
+  $('summary').textContent = 'Mode: ' + s.mode + ' · content: ' + s.content + ' · ' + (s.fit === 'cover' ? 'fill' : 'fit') + (s.quarter_turns ? ' · rotated ' + s.quarter_turns * 90 + '°' : '');
+  $('devs').innerHTML = s.devices.map(d => `<tr>
+    <td><b>#${d.n}</b></td><td>${d.w}×${d.h} @${d.dpr}x</td>
+    <td>${d.online ? '<span class=ok>online</span>' : '<span class=bad>offline</span>'} ${d.calibrated ? '<span class=ok>placed</span>' : '<span class=dim>not placed</span>'}</td>
+    <td>${d.rms_px == null ? '' : d.rms_px + ' px'}</td><td class=dim>${ua(d.ua)}</td>
+    <td><button class=alt onclick="post('/api/forget?id=${d.id}')">forget</button></td></tr>`).join('');
+  if (s.has_debug && s.show_ver !== lastVer) {
+    lastVer = s.show_ver;
+    $('imgs').innerHTML = `<img class=dbg src="/preview.png?${s.show_ver}"><img class=dbg src="/debug.jpg?${s.show_ver}">`;
+  }
+}
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>
