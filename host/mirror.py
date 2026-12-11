@@ -133,6 +133,7 @@ class Mirror:
     def info(self):
         with self.cv:
             return {"source": self.source, "size": self.size, "fps": self.fps, "capturing": self.capturing,
+                    "frames": self.seq,
                     "error": self.error or ("the capture stopped" if self.stopped and not self.error else None)}
 
     def stop(self):

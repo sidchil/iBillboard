@@ -7,6 +7,11 @@
   var st = document.getElementById('s');
   var id = loadId(), key = '', num = 0, W = 0, H = 0, DPR = 1, gen = 0, statusOn = true;
   var pageVer = '';
+  /* Report script errors to the host's log: old devices have no console to look at. */
+  var errsSent = 0;
+  window.onerror = function (m, u, line) {
+    if (errsSent++ < 5) get('/api/log?id=' + (id || '') + '&m=' + encodeURIComponent(String(m).slice(0, 200) + ' @' + line), function () {});
+  };
 
   function loadId() {
     try { if (window.localStorage && localStorage.getItem('ibb_id')) return localStorage.getItem('ibb_id'); } catch (e) {}

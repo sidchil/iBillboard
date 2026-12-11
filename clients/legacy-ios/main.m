@@ -20,6 +20,23 @@
 #include <sys/sysctl.h>
 #include <signal.h>
 #include <unistd.h>
+#include <dlfcn.h>
+
+/* WKWebView (iOS 8+) is used from iOS 13 on, where UIWebView no longer draws. It is only
+ * reached at runtime, so the binary still loads on iOS 4; these are the calls we make. */
+@protocol IBBWKWebView
+- (id)initWithFrame:(CGRect)frame configuration:(id)configuration;
+- (void)setNavigationDelegate:(id)delegate;
+- (id)loadRequest:(NSURLRequest *)request;
+- (id)loadHTMLString:(NSString *)html baseURL:(NSURL *)base;
+- (void)stopLoading;
+- (UIScrollView *)scrollView;
+- (void)evaluateJavaScript:(NSString *)js completionHandler:(void (^)(id result, NSError *error))done;
+@end
+@protocol IBBWKConfiguration
+- (void)setAllowsInlineMediaPlayback:(BOOL)yes;
+- (void)setMediaTypesRequiringUserActionForPlayback:(NSUInteger)types;
+@end
 
 static NSString *const kHostKey = @"host";
 static const NSTimeInterval kSearchTime = 3.0;
@@ -44,7 +61,8 @@ static const int kCountdown = 3;
 {
     UIWindow *window;
     IBBViewController *vc;
-    UIWebView *web;
+    UIView *web;               /* a UIWebView, or a WKWebView when wk */
+    BOOL wk;
     UIView *setup;
     UILabel *msg;
     UIView *list;              /* one button per host found */
@@ -86,21 +104,38 @@ static const int kCountdown = 3;
     vc.view.frame = b;
     vc.view.backgroundColor = [UIColor blackColor];
 
-    web = [[UIWebView alloc] initWithFrame:vc.view.bounds];
+    Class wkClass = nil;
+    if ([[[UIDevice currentDevice] systemVersion] floatValue] >= 13.0f) {
+        dlopen("/System/Library/Frameworks/WebKit.framework/WebKit", RTLD_LAZY);
+        wkClass = NSClassFromString(@"WKWebView");
+    }
+    UIScrollView *scroller = nil;
+    if (wkClass) {
+        wk = YES;
+        id<IBBWKConfiguration> cfg = [[NSClassFromString(@"WKWebViewConfiguration") alloc] init];
+        [cfg setAllowsInlineMediaPlayback:YES];             /* the wall's video plays in place */
+        [cfg setMediaTypesRequiringUserActionForPlayback:0]; /* and without a tap */
+        id<IBBWKWebView> w = [(id<IBBWKWebView>)[wkClass alloc] initWithFrame:vc.view.bounds configuration:cfg];
+        [(id)cfg release];
+        [w setNavigationDelegate:self];
+        scroller = [w scrollView];
+        web = (UIView *)w;
+    } else {
+        UIWebView *w = [[UIWebView alloc] initWithFrame:vc.view.bounds];
+        w.scalesPageToFit = NO;
+        w.delegate = self;
+        /* play the wall's video in place, without a tap (both exist since iOS 4) */
+        w.allowsInlineMediaPlayback = YES;
+        w.mediaPlaybackRequiresUserAction = NO;
+        for (UIView *v in w.subviews)      /* works on iOS 4 too, before UIWebView.scrollView */
+            if ([v isKindOfClass:[UIScrollView class]]) scroller = (UIScrollView *)v;
+        web = w;
+    }
     web.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     web.backgroundColor = [UIColor blackColor];
     web.opaque = YES;
-    web.scalesPageToFit = NO;
-    web.delegate = self;
-    /* play the wall's video in place, without a tap (both exist since iOS 4) */
-    web.allowsInlineMediaPlayback = YES;
-    web.mediaPlaybackRequiresUserAction = NO;
-    for (UIView *v in web.subviews) {      /* no rubber-banding; works on iOS 4 too */
-        if ([v isKindOfClass:[UIScrollView class]]) {
-            ((UIScrollView *)v).bounces = NO;
-            ((UIScrollView *)v).scrollEnabled = NO;
-        }
-    }
+    scroller.bounces = NO;                 /* no rubber-banding */
+    scroller.scrollEnabled = NO;
     [vc.view addSubview:web];
 
     back = [[UIButton buttonWithType:UIButtonTypeCustom] retain];
@@ -152,11 +187,11 @@ static const int kCountdown = 3;
 
 /* Tell the host straight away, so the admin page shows this device offline. */
 - (void)applicationDidEnterBackground:(UIApplication *)app {
-    if (loaded) [web stringByEvaluatingJavaScriptFromString:@"window.ibbBye && window.ibbBye()"];
+    if (loaded) [self runJS:@"window.ibbBye && window.ibbBye()"];
 }
 
 - (void)applicationWillEnterForeground:(UIApplication *)app {
-    if (loaded) [web stringByEvaluatingJavaScriptFromString:@"window.ibbBack && window.ibbBack()"];
+    if (loaded) [self runJS:@"window.ibbBack && window.ibbBack()"];
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)a shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)b {
@@ -291,7 +326,7 @@ static const int kCountdown = 3;
 
 - (void)goBack {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideBack) object:nil];
-    if (loaded) [web stringByEvaluatingJavaScriptFromString:@"window.ibbBye && window.ibbBye()"];
+    if (loaded) [self runJS:@"window.ibbBye && window.ibbBye()"];
     [self disconnect];
     autoConnect = NO;
     [self showSetup:@"Disconnected. Pick a host, or type an address."];
@@ -304,8 +339,8 @@ static const int kCountdown = 3;
     [current release];
     current = nil;
     loaded = NO;
-    [web stopLoading];
-    [web loadHTMLString:@"<html><body style='background:#000'></body></html>" baseURL:nil];
+    [(id)web stopLoading];
+    [(id<IBBWKWebView>)web loadHTMLString:@"<html><body style='background:#000'></body></html>" baseURL:nil];
 }
 
 /* ---- auto-connect, with a way out ---- */
@@ -410,25 +445,32 @@ static const int kCountdown = 3;
     NSURLRequest *r = [NSURLRequest requestWithURL:u
                                        cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                    timeoutInterval:10];
-    [web loadRequest:r];
+    [(id<IBBWKWebView>)web loadRequest:r];
     [readyTimer invalidate];
     readyTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 target:self
                                                 selector:@selector(checkReady) userInfo:nil repeats:YES];
+}
+
+- (void)runJS:(NSString *)js {
+    if (wk) [(id<IBBWKWebView>)web evaluateJavaScript:js completionHandler:nil];
+    else [(UIWebView *)web stringByEvaluatingJavaScriptFromString:js];
 }
 
 /* The display page keeps a long-poll request open; on iOS 5 that can stop
  * webViewDidFinishLoad from ever firing, so also ask the page directly. */
 - (void)checkReady {
     if (loaded || !current) { [readyTimer invalidate]; readyTimer = nil; return; }
-    NSString *ok = [web stringByEvaluatingJavaScriptFromString:
-        @"(document.readyState != 'loading' && document.getElementById('s')) ? '1' : ''"];
-    if ([ok isEqualToString:@"1"]) [self webViewDidFinishLoad:web];
+    NSString *js = @"(document.readyState != 'loading' && document.getElementById('s')) ? '1' : ''";
+    if (wk) {
+        [(id<IBBWKWebView>)web evaluateJavaScript:js completionHandler:^(id result, NSError *error) {
+            if ([result isKindOfClass:[NSString class]] && [result isEqualToString:@"1"]) [self pageReady];
+        }];
+    } else if ([[(UIWebView *)web stringByEvaluatingJavaScriptFromString:js] isEqualToString:@"1"]) {
+        [self pageReady];
+    }
 }
 
-/* The page asks for things only the app can do by loading ibb:// URLs (in a hidden iframe). */
-- (BOOL)webView:(UIWebView *)w shouldStartLoadWithRequest:(NSURLRequest *)r navigationType:(UIWebViewNavigationType)t {
-    NSURL *u = [r URL];
-    if (![[u scheme] isEqualToString:@"ibb"]) return YES;
+- (void)handleAppURL:(NSURL *)u {
     if ([[u host] isEqualToString:@"brightness"]) {
         NSString *query = [u query];
         NSRange eq = [query rangeOfString:@"v="];
@@ -440,13 +482,31 @@ static const int kCountdown = 3;
             [screen setBrightness:v];
         }
     }
+}
+
+/* WKWebView's navigation delegate */
+- (void)webView:(id)w decidePolicyForNavigationAction:(id)action decisionHandler:(void (^)(NSInteger))decide {
+    NSURL *u = [[action request] URL];
+    if ([[u scheme] isEqualToString:@"ibb"]) { [self handleAppURL:u]; decide(0); }  /* cancel */
+    else decide(1);                                                                   /* allow */
+}
+- (void)webView:(id)w didFinishNavigation:(id)nav { [self checkReady]; }
+- (void)webView:(id)w didFailNavigation:(id)nav withError:(NSError *)e { [self loadFailed:e]; }
+- (void)webView:(id)w didFailProvisionalNavigation:(id)nav withError:(NSError *)e { [self loadFailed:e]; }
+
+/* The page asks for things only the app can do by loading ibb:// URLs (in a hidden iframe). */
+/* The page asks for things only the app can do by loading ibb:// URLs (in a hidden iframe). */
+- (BOOL)webView:(UIWebView *)w shouldStartLoadWithRequest:(NSURLRequest *)r navigationType:(UIWebViewNavigationType)t {
+    if (![[[r URL] scheme] isEqualToString:@"ibb"]) return YES;
+    [self handleAppURL:[r URL]];
     return NO;
 }
 
-- (void)webViewDidFinishLoad:(UIWebView *)w {
+- (void)webViewDidFinishLoad:(UIWebView *)w { [self checkReady]; }
+
+/* The display page is up (not the blank page from disconnect). */
+- (void)pageReady {
     if (loaded || !current) return;
-    if (![[w stringByEvaluatingJavaScriptFromString:@"document.getElementById('s') ? '1' : ''"] isEqualToString:@"1"])
-        return;  /* the blank page from disconnect, not the display */
     loaded = YES;
     [readyTimer invalidate];
     readyTimer = nil;
@@ -460,7 +520,9 @@ static const int kCountdown = 3;
     setup.hidden = YES;
 }
 
-- (void)webView:(UIWebView *)w didFailLoadWithError:(NSError *)e {
+- (void)webView:(UIWebView *)w didFailLoadWithError:(NSError *)e { [self loadFailed:e]; }
+
+- (void)loadFailed:(NSError *)e {
     if ([e code] == NSURLErrorCancelled || !current) return;
     NSString *was = [[current retain] autorelease];
     [self disconnect];

@@ -949,6 +949,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(404, "not found", "text/plain")
                 ctype = {"mp4": "video/mp4", "m4a": "audio/mp4"}.get(what, "image/jpeg")
                 return self.serve_file(path, ctype)
+            if p == "/api/log":  # a device page's script error, for debugging old devices
+                text = re.sub(r"[^\x20-\x7e]", "?", q.get("m", ""))[:240]
+                sys.stderr.write("device %s error: %s\n" % (re.sub(r"[^0-9a-f]", "", q.get("id", ""))[:8], text))
+                return self.send(200, {"ok": True})
             if p == "/api/level":  # from the device itself (its right-edge drag)
                 HOST.set_level(q.get("id", ""), float(q["v"]))
                 return self.send(200, {"ok": True})
