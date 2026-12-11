@@ -45,6 +45,8 @@ LIVE_RE = re.compile(r"^/live/([0-9a-f]{8})/(\d{1,9})/(\d{1,9})\.jpg$")
 MEDIA_RE = re.compile(r"^/media/([0-9a-f]{8})/([0-9a-f]{12})(\.mp4|\.m4a|/(\d{1,7})\.jpg)$")
 LIB_RE = re.compile(r"^[a-z0-9-]{1,60}$")
 POLL_TIMEOUT = 20.0
+LIVE_PORT = None   # main port + 1: mirrored frames only, so they never queue behind a long-poll
+HOSTNAME_RE = re.compile(r"^[A-Za-z0-9.\-]{1,253}$")
 OFFLINE_GRACE = 10.0  # seconds past an expected poll before a silent device counts as offline
 ID_RE = re.compile(r"^[0-9a-f]{8}$")
 FONTS = {"cormorant-garamond-latin.woff2": "font/woff2", "cormorant-garamond.woff": "font/woff",
@@ -903,6 +905,16 @@ class Handler(BaseHTTPRequestHandler):
         with open(path, "rb") as f:
             self.send(200, f.read(), ctype)
 
+    def live(self, lm):
+
+        jpg = HOST.live_frame(lm.group(1), int(lm.group(2)))
+        if jpg is None:
+            return self.send(404, "not mirroring", "text/plain")
+        if not jpg:  # no picture captured yet
+            return self.send(503, "no picture yet", "text/plain")
+        # each frame's URL is unique, so the page may keep it for the swap from preload to screen
+        return self.send(200, jpg, "image/jpeg", headers={"Cache-Control": "private, max-age=60"})
+
     def do_GET(self):
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
@@ -938,6 +950,10 @@ class Handler(BaseHTTPRequestHandler):
                 if r is None:
                     self.close_connection = True
                     return
+                if "live" in r:  # frames come from the second port, a separate queue on the device
+                    hn = (self.headers.get("Host") or "").rsplit(":", 1)[0] if not (self.headers.get("Host") or "").startswith("[") else ""
+                    if LIVE_PORT and HOSTNAME_RE.match(hn):
+                        r["live"] = "http://%s:%d%s" % (hn, LIVE_PORT, r["live"])
                 return self.send(200, r)
             if p == "/api/time":
                 return self.send(200, {"t": int(time.time() * 1000)})
@@ -961,13 +977,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, {"ok": True})
             lm = LIVE_RE.match(p)
             if lm:
-                jpg = HOST.live_frame(lm.group(1), int(lm.group(2)))
-                if jpg is None:
-                    return self.send(404, "not mirroring", "text/plain")
-                if not jpg:  # no picture captured yet
-                    return self.send(503, "no picture yet", "text/plain")
-                # each frame's URL is unique, so the page may keep it for the swap from preload to screen
-                return self.send(200, jpg, "image/jpeg", headers={"Cache-Control": "private, max-age=60"})
+                return self.live(lm)
             if p == "/api/screens":
                 return self.send(200, {"screens": mirror.screens() if mirror.available() else []})
             if p == "/api/state":
@@ -1125,6 +1135,24 @@ def lan_ip():
         s.close()
 
 
+class LiveHandler(Handler):
+    """The second port: serves mirrored frames and nothing else."""
+    def do_GET(self):
+        lm = LIVE_RE.match(urlparse(self.path).path)
+        if not lm:
+            return self.send(403, {"error": "forbidden"})
+        try:
+            return self.live(lm)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+
+    def do_POST(self):
+        return self.send(403, {"error": "forbidden"})
+
+    def do_HEAD(self):
+        return self.send(403, {"error": "forbidden"})
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8080)
@@ -1135,6 +1163,11 @@ def main():
     HOST = Host(args.store)
     srv = ThreadingHTTPServer(("0.0.0.0", args.port), Handler)
     srv.daemon_threads = True
+    global LIVE_PORT
+    LIVE_PORT = args.port + 1
+    live_srv = ThreadingHTTPServer(("0.0.0.0", LIVE_PORT), LiveHandler)
+    live_srv.daemon_threads = True
+    threading.Thread(target=live_srv.serve_forever, daemon=True).start()
     ip = lan_ip()
     print("iBillboard host running")
     print("  devices: http://%s:%d/" % (ip, args.port))
