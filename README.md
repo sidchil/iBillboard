@@ -8,8 +8,8 @@ Theoretically, this should work with other devices as well, but this is designed
 with older, mobile Apple devices in mind, hence the ipa format. This exists because
 iOS 9(?) and earlier seem to not allow webpages to keep the screen awake.
 
-Goal is iOS 3 through current. So far it's been run on two iPhone 4S (iOS 5.1.1)
-plus simulated devices in the test.
+Goal is iOS 3 through current. So far it's been run on two iPhone 4S (iOS 5.1.1),
+iPhone 5 (iOS 13), iOS/iPadOS 27 devices, and a few others.
 
 ## How it works
 
